@@ -1,10 +1,19 @@
 # GtaSub
 
-给 GTA VI PC 移植版（[larp](https://codeberg.org/gamingwithhomie/larp)）用的**中文歌词 / 电台字幕外挂**。
+给 **PC 版 GTA VI** 用的**中文歌词 / 电台字幕外挂**。不绑定某个启动器或移植层——larp、CNF、foxhound、darner 这类都能用，官方启动器也行，只要游戏在 PC 上跑得起来、引擎能抓到它的音频。
 
 游戏音频引擎里那条收音机、车载电台、商店音乐、路人闲聊、警用频道的声轨，被 [Veyra 本地化引擎（GameSub）](https://github.com/liusihang/Veyra-LocalizationPlus) 识别后，GtaSub 把中文字幕按游戏 HUD 的样子画在屏幕上：按当前播放位置走行、双语上下排、卡拉 OK 式逐句高亮。
 
 当前版本 **v1.4**。
+
+## 兼容性
+
+GtaSub 只做两件事：判断游戏在不在前台，以及把字幕画上去。它不碰游戏的渲染、存档和输入，所以跟用哪个启动器无关。
+
+- **默认认的进程名**：`gta6`、`gtavi`、`gtav`、`larp`、`cnf`、`foxhound`、`darner`
+- **认不出来就加**：ini 里 `game_process=` 逗号分隔，把你的启动器 exe 名追加进去即可
+- **兜底**：窗口标题含 `GTA VI` / `Grand Theft Auto VI` 也能认定
+- **前提**：GameSub 引擎得能采到游戏音频。引擎那边抓不到声，字幕自然是空的——这跟启动器无关，是音频通道的问题
 
 ## 能干什么
 
@@ -90,7 +99,7 @@ tools/                 打包与更新脚本（PowerShell）
 GtaSub 是**外挂**，不是引擎的分支：它通过标准输入输出和 `GameSub` 对话，不改引擎源码，也不碰游戏的 `resources.json`。
 
 - 引擎与字幕库：[liusihang/Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)
-- 游戏移植层：larp（Community Enhanced Fork，派生自 VIctory）
+- 游戏移植层：不限。larp（派生自 VIctory）、CNF、foxhound、darner 等都在默认进程名里，其它启动器往 `game_process=` 追加即可
 
 ## 许可
 
