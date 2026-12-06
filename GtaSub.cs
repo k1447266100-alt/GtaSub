@@ -780,6 +780,7 @@ static class Style
     public static int PoliceShiftY = -30;     // 警情面板垂直微调
     public static bool AutoScale = true;      // 按屏幕分辨率自动缩放（1920×1080 = 1.0）
     public static bool CheckLibs = true;      // 启动时检查字幕库完整性（「不再提醒」会关掉它）
+    public static string LauncherCmd = "";    // 启动器 cmd（随游戏一起打开时往里写一行）
 
     // 界面统一缩放系数。开了自动缩放就按当前屏幕的物理分辨率算（1920×1080 = 1.0），
     // 换 1080p / 2K / 4K / 1366×768 / 带鱼屏都是同一个观感，跟 Windows 缩放比例无关；
@@ -3245,6 +3246,8 @@ class SettingsForm : Form
     CheckBox subPosB, subPosT;
     string subPosVal = "bottom";
     CheckBox musOn, musEn, autoGame, capOn, exitWithGame, runStartup, policeOn, autoScale, checkLibs;
+    CheckBox hookCmd;
+    Label hookHint;
     CheckBox brRadio, brNpc, brPolice, brMusic;
     NumericUpDown policeSize;
     CheckBox polSideL, polSideR; string polSideVal = "left";
@@ -3537,6 +3540,53 @@ class SettingsForm : Form
         Controls.Add(exitWithGame);
         runStartup = new CheckBox { Text = "开机自动启动 GtaSub（登录后在后台待命；不勾＝开机需手动启动）", Left = 18, Top = 700, Width = 552, Height = 26, Checked = IsStartupEnabled() };
         Controls.Add(runStartup);
+        hookCmd = new CheckBox
+        {
+            Text = "随游戏一起打开（往启动器的 cmd 里写一行，开游戏就自动拉起 GtaSub）",
+            Left = 18, Top = 724, Width = 552, Height = 26,
+            Checked = HasHook(Style.LauncherCmd)
+        };
+        Controls.Add(hookCmd);
+        hookHint = new Label
+        {
+            Left = 38, Top = 742, Width = 540, Height = 18, AutoSize = false,
+            Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.Gray
+        };
+        Controls.Add(hookHint);
+        hookCmd.CheckedChanged += (s2, e) =>
+        {
+            if (loading || applying) return;
+            loading = true;
+            try
+            {
+                if (hookCmd.Checked)
+                {
+                    string p = Style.LauncherCmd;
+                    if (string.IsNullOrEmpty(p) || !File.Exists(p)) p = PickLauncherCmd();
+                    if (string.IsNullOrEmpty(p)) { hookCmd.Checked = false; }
+                    else
+                    {
+                        Style.LauncherCmd = p;
+                        string err = WriteHook(p);
+                        Hud.Log("hook: " + (err == null ? "已写入 " + p : "写入失败 " + err));
+                        if (err != null)
+                        {
+                            MessageBox.Show(this, "写不进这个文件：\r\n" + err, "GtaSub",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            hookCmd.Checked = false;
+                        }
+                    }
+                }
+                else if (!string.IsNullOrEmpty(Style.LauncherCmd))
+                {
+                    string err = RemoveHook(Style.LauncherCmd);
+                    Hud.Log("hook: " + (err == null ? "已移除" : "移除失败 " + err));
+                }
+            }
+            finally { loading = false; }
+            UpdateHookHint();
+            Apply();
+        };
         autoScale = new CheckBox { Text = "按屏幕分辨率自动缩放（1920×1080 为基准，换机器不用调字号）", Left = 18, Top = 724, Width = 552, Height = 26, Checked = Style.AutoScale };
         Controls.Add(autoScale);
         checkLibs = new CheckBox { Text = "启动时检查字幕库完整性（缺库会弹提示；关掉＝不再提醒）", Left = 18, Top = 748, Width = 552, Height = 26, Checked = Style.CheckLibs };
@@ -3614,6 +3664,7 @@ class SettingsForm : Form
         Top = (scr.Height - Height) / 2;
 
         SyncColorButtons();
+        UpdateHookHint();
         Shown += (s2, e) => SyncFromStyle();
         // 全屏游戏会周期性抢 TopMost，设置窗开着时反复把自身顶回最前
         var keep = new System.Windows.Forms.Timer { Interval = 600 };
@@ -3664,6 +3715,130 @@ class SettingsForm : Form
         catch { }
     }
 
+    // ---- 随游戏一起打开：往启动器的 .cmd 里写/删一行 ----
+    // 只写 ASCII 行，避免把 GBK 的批处理文件改成 UTF-8 之后中文注释变乱码
+    const string HookStart = "rem === GtaSub auto-start (written by GtaSub; unchecking removes it) ===";
+    const string HookEnd = "rem === GtaSub auto-start end ===";
+
+    static string HookLine()
+    {
+        string exe = Application.ExecutablePath;
+        string dir = Path.GetDirectoryName(exe);
+        return "powershell -NoProfile -ExecutionPolicy Bypass -Command \"if (-not (Get-Process GtaSub -ErrorAction SilentlyContinue)) { Start-Process '" + exe + "' -WorkingDirectory '" + dir + "' }\"";
+    }
+
+    static string ReadTextKeepEncoding(string path, out Encoding enc)
+    {
+        byte[] b = File.ReadAllBytes(path);
+        if (b.Length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF)
+        {
+            enc = new UTF8Encoding(true);
+            return Encoding.UTF8.GetString(b, 3, b.Length - 3);
+        }
+        try
+        {
+            var strict = new UTF8Encoding(false, true);
+            string s = strict.GetString(b);
+            enc = new UTF8Encoding(false);
+            return s;
+        }
+        catch
+        {
+            enc = Encoding.Default;   // 老 GBK 批处理：原样写回
+            return Encoding.Default.GetString(b);
+        }
+    }
+
+    static string StripHook(string text)
+    {
+        var sb = new StringBuilder();
+        bool inside = false;
+        foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            string line = raw.TrimEnd('\r');
+            string t = line.Trim();
+            if (t == HookStart) { inside = true; continue; }
+            if (t == HookEnd) { inside = false; continue; }
+            if (inside) continue;
+            // 早前手工加的那一行（没有标记）也一并清掉，免得重复启动
+            if (t.IndexOf("GtaSub.exe", StringComparison.OrdinalIgnoreCase) >= 0
+                && t.IndexOf("-WorkingDirectory", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+            sb.Append(line).Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    public static bool HasHook(string cmdPath)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(cmdPath) || !File.Exists(cmdPath)) return false;
+            Encoding enc;
+            return ReadTextKeepEncoding(cmdPath, out enc).IndexOf(HookStart, StringComparison.Ordinal) >= 0;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>把启动行写进 cmd，插在 @echo off 之后（没有就放最前）。返回 null 表示成功。</summary>
+    public static string WriteHook(string cmdPath)
+    {
+        try
+        {
+            Encoding enc;
+            string text = ReadTextKeepEncoding(cmdPath, out enc);
+            text = StripHook(text);
+            string block = HookStart + "\n" + HookLine() + "\n" + HookEnd + "\n";
+            int nl = text.IndexOf('\n');
+            string head = nl >= 0 ? text.Substring(0, nl + 1) : text;
+            string rest = nl >= 0 ? text.Substring(nl + 1) : "";
+            if (head.Trim().Equals("@echo off", StringComparison.OrdinalIgnoreCase))
+                text = head + block + rest;
+            else
+                text = block + text;
+            File.WriteAllText(cmdPath, text.Replace("\n", "\r\n"), enc);
+            return null;
+        }
+        catch (Exception ex) { return ex.Message; }
+    }
+
+    /// <summary>把启动行删掉（勾选取消时）。返回 null 表示成功。</summary>
+    public static string RemoveHook(string cmdPath)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(cmdPath) || !File.Exists(cmdPath)) return null;
+            Encoding enc;
+            string text = ReadTextKeepEncoding(cmdPath, out enc);
+            string cleaned = StripHook(text);
+            if (cleaned != text.Replace("\r\n", "\n"))
+                File.WriteAllText(cmdPath, cleaned.Replace("\n", "\r\n"), enc);
+            return null;
+        }
+        catch (Exception ex) { return ex.Message; }
+    }
+
+    string PickLauncherCmd()
+    {
+        using (var d = new OpenFileDialog())
+        {
+            d.Title = "选启动器脚本（series-x.cmd 这一类）";
+            d.Filter = "启动脚本 (*.cmd;*.bat)|*.cmd;*.bat|所有文件 (*.*)|*.*";
+            string dir = "";
+            try { if (!string.IsNullOrEmpty(Style.LauncherCmd)) dir = Path.GetDirectoryName(Style.LauncherCmd); } catch { }
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) d.InitialDirectory = dir;
+            if (d.ShowDialog(this) != DialogResult.OK) return "";
+            return d.FileName;
+        }
+    }
+
+    void UpdateHookHint()
+    {
+        if (hookHint == null) return;
+        hookHint.Text = string.IsNullOrEmpty(Style.LauncherCmd)
+            ? "还没选启动器 cmd：勾上会让你挑一个（比如 series-x.cmd）"
+            : "写入目标：" + Style.LauncherCmd;
+    }
+
     static void ScaleAll(Control parent, float s)
     {
         foreach (Control c in parent.Controls)
@@ -3704,13 +3879,15 @@ class SettingsForm : Form
         autoGame.Top = (int)(y * k);
         exitWithGame.Top = (int)((y + 24) * k);
         runStartup.Top = (int)((y + 48) * k);
-        autoScale.Top = (int)((y + 72) * k);
-        checkLibs.Top = (int)((y + 96) * k);
-        startupHint.Top = (int)((y + 120) * k);
-        resetBtn.Top = (int)((y + 144) * k);
-        closeBtn.Top = (int)((y + 144) * k);
-        tipLbl.Top = (int)((y + 150) * k);
-        ClientSize = new Size((int)(600 * k), (int)((y + 182) * k));
+        hookCmd.Top = (int)((y + 72) * k);
+        autoScale.Top = (int)((y + 96) * k);
+        checkLibs.Top = (int)((y + 120) * k);
+        startupHint.Top = (int)((y + 144) * k);
+        hookHint.Top = (int)((y + 164) * k);
+        resetBtn.Top = (int)((y + 188) * k);
+        closeBtn.Top = (int)((y + 188) * k);
+        tipLbl.Top = (int)((y + 194) * k);
+        ClientSize = new Size((int)(600 * k), (int)((y + 226) * k));
     }
 
     static string ShiftWordX(int v)
@@ -3765,6 +3942,8 @@ class SettingsForm : Form
             autoScale.Checked = Style.AutoScale;
             checkLibs.Checked = Style.CheckLibs;
             runStartup.Checked = IsStartupEnabled();
+            hookCmd.Checked = HasHook(Style.LauncherCmd);
+            UpdateHookHint();
             SyncColorButtons();
         }
         catch { }
@@ -4090,10 +4269,12 @@ static class Program
     {
         switch (kind)
         {
-            case "radio": return "电台";
+            case "radio": case "radio_report": return "电台";
+            case "podcast": return "播客";
+            case "mixed": return "电台";
             case "music": return "音乐";
             case "npc": return "路人";
-            case "police": return "警用电台";
+            case "police": case "police_report": return "警用电台";
             default: return "";
         }
     }
@@ -4119,6 +4300,7 @@ static class Program
         ini["exit_with_game"] = Style.ExitWithGame ? "on" : "off";
         ini["auto_scale"] = Style.AutoScale ? "on" : "off";
         ini["check_libs"] = Style.CheckLibs ? "on" : "off";
+        ini["launcher_cmd"] = Style.LauncherCmd ?? "";
         ini["version"] = Program.Ver;   // 排查问题时先看这行，确认对方跑的是哪版
         ini["police"] = Style.PoliceOn ? "on" : "off";
         ini["br_radio"] = Style.BrRadio ? "on" : "off";
@@ -4361,6 +4543,7 @@ static class Program
         Style.AutoGame = Get(ini, "auto_game", "on") != "off";
         Style.ExitWithGame = Get(ini, "exit_with_game", "on") == "on";
         Style.AutoScale = Get(ini, "auto_scale", "on") != "off";
+        Style.LauncherCmd = Get(ini, "launcher_cmd", "");
         string gameProcs = Get(ini, "game_process", "gta6,gtavi,gtav,larp,cnf,foxhound,darner");
 
         Console.OutputEncoding = new UTF8Encoding(false);
