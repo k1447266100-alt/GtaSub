@@ -1,0 +1,142 @@
+GtaSub v1.3 —— 给 PC 版 GTA VI（larp / CNF 私服）用的电台中文字幕 + 歌词工具
+================================================================================
+
+【它做什么】
+  听声卡回环（不碰游戏内存、不读网络），把游戏里的电台、新闻、播客、音乐歌词
+  实时识别出来，配中文译文，用两条独立浮层显示：
+    · 底部（或顶部）：字幕条，中文 + 英文原文
+    · 右侧（或左侧）：滚动歌词，歌名/歌手/上句/本句/译文/下句
+  警用电台另有一条小板，显示「警情播报 + 追捕状态」。
+
+【需要什么】
+  1. Windows 10 / 11（.NET Framework 4 是系统自带的，不用另装）
+  2. Veyra 2.x 的 GameSub 组件（就是网上那个本地化补丁的引擎部分）
+     文件夹叫 GameSub，里面要有 runtime / app / resources.json
+  3. 游戏音频走共享模式 WASAPI（PC 游戏默认就是，独占模式抓不到）
+
+【怎么装】
+  1. 把整个压缩包解到一个固定目录，例如 D:\GtaSub\
+  2. 把 GameSub 文件夹放在 GtaSub.exe 旁边：
+        D:\GtaSub\GtaSub.exe
+        D:\GtaSub\GtaSub.ini
+        D:\GtaSub\GameSub\runtime\python.exe ...
+     放好之后双击 GtaSub.exe 就行，路径不用手改。
+  3. 如果 GameSub 在别的地方（比如已经装在 Veyra 客户端目录里），
+     程序会自动在 exe 上级目录和各盘的 Veyra-2.2.4\GameSub 里找；
+     还是找不到会弹窗告诉你缺哪个文件，这时手动改 GtaSub.ini 里三行路径即可。
+  4. 开游戏就自动开始工作（跟随游戏启停默认开），游戏退出自动停下并隐藏。
+
+【默认就是我现在这套】
+  字幕字号 27、歌词字号 37、歌词本行绿 #00FF80、上下行/歌名白、宽度 23%、高低 48%、
+  位置右侧、警情 16 号贴左并上移 30%、跟随游戏启停 + 游戏退出就关掉、英文原句开。
+  设置调乱了点「恢复默认」就回到这套，新解压的包打开也是这套。
+
+【缺文件时会弹窗说清缺什么】
+  启动时如果发现缺东西，会直接弹窗列出具体缺哪几个文件、该补哪个包，而不是干等着没字幕：
+    · 缺引擎（runtime / app）→ 提示把 GameSub 放哪儿、或改 ini 三行路径
+    · 缺某个库（radio / music / npc / police）→ 逐个列出缺的文件，并写明补哪个
+      LocalizationPlus-Database-*.zip
+    · resources.json 损坏 / 一条库都没启用 → 提示清单有问题
+    · GameSub\libs 没拷全 → 提示引擎起不来是因为缺运行库
+  缺个别库不影响其他库，点「确定」照常运行。
+
+【如果拿到的是「全量包」】
+  压缩包里除了 GtaSub.exe，还带了整个 GameSub（radio / music / npc / police 四套库都齐，
+  police 也已经还原好）。解压到固定目录后双击 GtaSub.exe 就能用：
+    · 不用另外装 Veyra，也不用再下官方 LocalizationPlus-Database-*.zip
+    · 解压需要约 8 GB 空闲（压缩包 3 GB 左右 + 解压后 7 GB）
+    · 以后只更新程序的话，还是只覆盖新的 GtaSub.exe，GameSub 不用动
+【分开下载时，三个包怎么放】
+  1) 主程序包 GtaSub_v1.3.zip（约 130 KB）
+     解压到你选的位置，例如 D:\GtaSub -> 这层会出现 GtaSub.exe、GtaSub.ini、说明.txt
+  2) 引擎包 GtaSub_1.3_引擎.zip（约 95 MB）
+     同样解压进 D:\GtaSub -> 出现 D:\GtaSub\GameSub\（runtime、app、libs、ui）
+  3) 库包 LocalizationPlus-Database-*.zip（Radio / Music / NPC / Police，按需下）
+     解压出来是 GameSub\radio 这种结构；只把 radio、music、npc、police 文件夹
+     拖进 D:\GtaSub\GameSub\ 里面（不是拖到 D:\GtaSub 根目录）
+  装完应该是：
+     D:\GtaSub\GtaSub.exe
+     D:\GtaSub\GtaSub.ini
+     D:\GtaSub\GameSub\runtime\python.exe ...
+     D:\GtaSub\GameSub\radio\ D:\GtaSub\GameSub\music\ D:\GtaSub\GameSub\npc\ D:\GtaSub\GameSub\police\
+  三种最容易放错的：
+     x 解压出 GameSub\GameSub\（多套一层，引擎找不到）
+     x 库文件夹放到 D:\GtaSub\radio（应该在 GameSub\ 里面）
+     x 只装 2 个库、resources.json 还写着 4 个（启动会弹「字幕库不全」）
+  同目录的 安装示意图.png 有图，可以一起发给人。
+【识别分支（v1.4 起）】
+  设置面板里有一组「识别分支」，四个勾（正好对应四套库，一路一个）：
+     电台播音 / 路人·电话 / 警用电台 / 音乐歌词
+  勾掉哪一路就立刻不上屏；想真让引擎别跑那一路，点「应用到引擎（重启）」：
+  程序会生成 GameSub\resources.gtasub.json（官方 resources.json 不动，游戏原生字幕不受影响），
+  再重启 worker，约 2 秒。没开游戏时点它只写清单，下次进游戏生效。
+  省资源的大头是警用（约 1 GB 内存）和路人（最费 CPU）；四路不能全关，至少留一路。
+  警用电台、音乐歌词这两个勾跟「警情面板」「歌词」组里的勾是同一个开关，
+  任意一处取消都算关（两处会一起变），不会出现"勾着却不出"。
+  路人街头闲聊和电话对话在同一个库、同一个类型里，只能一起关。
+  对应 ini：br_radio / br_npc（默认 on，老配置不用改）；
+  警用仍是 police=，歌词仍是 music=。
+【「不再提醒」（v1.4 起）】
+  缺库弹窗右下角有「不再提醒」：点它以后启动就不再检查库完整性，也不会再扫库文件。
+  想恢复：设置面板里勾回「启动时检查字幕库完整性」，或把 ini 的 check_libs 改回 on。
+  只是不检查，缺的库照样没字幕；补好库以后建议把检查开回来。
+【快捷键】
+  Shift + F7   字幕开关
+  Shift + F8   设置面板（再按一次收起）
+  Shift + F9   歌词开关
+  Shift + F10  跟随游戏 / 常驻采集 切换
+  Shift + F11  歌词里的英文原句 开 / 关
+
+【分辨率 / 缩放】
+  字号和行距按屏幕分辨率自动换算，1920×1080 为基准：1080p=1×、2K≈1.33×、4K=2×、
+  1366×768≈0.71×。换显示器、改缩放、插拔屏幕都会立刻重排，不用重设。
+  觉得字大/字小，在设置里改「字号」，或改 GtaSub.ini 的 sub_size / music_size。
+
+【以后怎么更新（重点）】
+  · 更新只发新的 GtaSub.exe，直接覆盖旧的 exe 就行，**不要覆盖 GtaSub.ini**
+    （ini 里存着你的字号、颜色、位置、路径，覆盖就全丢了）
+  · 引擎和字幕库（GameSub 文件夹）不用跟着更新，一次装好放那儿不动
+  · 想确认对方跑的是哪版：命令行执行  GtaSub.exe --version  会打印版本号；
+    设置窗口标题也写着 v1.3；GtaSub.ini 里 version= 一行同样会写明
+  · 更新前先把正在跑的 GtaSub 退出（托盘/任务管理器里结束都行），
+    否则 exe 被占用会覆盖失败
+
+【字幕库 / 识别库（那些大文件）更新了怎么办】
+  这些库按「模块」分开，谁变了只发谁，不用整套重发：
+    GameSub\radio   电台/新闻/播客的指纹索引 + 台词库   约 60 MB
+    GameSub\music   歌曲的指纹索引 + 歌词库             约 62 MB
+    GameSub\app     识别引擎代码                       约 1 MB
+    GameSub\libs    Python 依赖                       约 262 MB（几乎不动）
+    GameSub\runtime Python 运行时                     约 21 MB（基本不动）
+  更新方式二选一：
+    1) 收一个对应模块的压缩包，解压覆盖到 GtaSub\GameSub\ 下同名目录即可，
+       另一个库不用动，程序不用重装，ini 也不用改
+    2) 自带 updater.ps1：把新版目录（或一个 manifest.json 地址）给它，
+       它按 SHA256 逐个比对，只拷真正变了的文件，通常只有几 MB
+         右键 → 使用 PowerShell 运行，或：
+         powershell -ExecutionPolicy Bypass -File .\更新\updater.ps1 -Source D:\新版\GtaSub
+  注意：库更新完要重启一次 GtaSub，引擎才会重新载入索引。
+
+【官方四库包怎么装】
+  上游的库是按「Radio / Music / NPC / Police」四个 zip 发的，结构都是 GameSub\库名\
+  1) 四个包解压到同一个空目录，它们会自己合并成一个 GameSub\
+  2) 先退出 GtaSub 和 Veyra，把新 GameSub\ 里的 radio / music / npc / police
+     覆盖到本地的 GtaSub\GameSub\ 下
+  3) 如果新包里带 resources.json，也一起换掉——引擎只加载它里面列出的库，
+     只拷目录不改清单等于没装
+  4) Police 包 2 GB，第一次启动要还原资源，安装盘至少留 12 GiB；空间不够可以不装，
+     警情面板用 Radio 库也能出内容，只是没那么多
+
+【出问题先看这两个文件】
+  gtasub.log    启动、引擎、字幕识别记录（每次启动重写）
+  hud-debug.log 热键注册、HUD 尺寸、设置面板位置（排查「没显示」「位置怪」）
+
+【常见问题】
+  · 全屏独占（exclusive fullscreen）下浮层会被游戏盖住 → 改成无边框窗口（Alt+Enter）
+  · 插拔耳机/换输出设备后没声音识别 → 重启一次 GtaSub
+  · 只有一部分电台有字幕 → 字幕库覆盖的是电台/新闻/音乐，路人对话和部分频道没有
+  · 双击提示「已经在运行」→ 同一目录只允许一个实例，先关掉旧的
+
+【许可】
+  GtaSub 本体可以自由使用和转发；引擎与字幕库来自 Veyra / Veyra-LocalizationPlus，
+  对外分发请一并保留其 LICENSE 与源码（GPL-3.0）。

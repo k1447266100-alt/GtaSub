@@ -1,0 +1,9 @@
+# 只把要发布的东西纳入版本管理，其余（截图/日志/构建产物/临时测试脚本）全部忽略
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/GtaSub.cs
+!/GtaSub.ini.example
+!/docs/
+!/tools/

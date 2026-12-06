@@ -1,0 +1,84 @@
+# GtaSub
+
+给 GTA VI PC 移植版（[larp](https://codeberg.org/gamingwithhomie/larp)）用的**中文歌词 / 电台字幕外挂**。
+
+游戏音频引擎里那条收音机、车载电台、商店音乐、路人闲聊、警用频道的声轨，被 [Veyra 本地化引擎（GameSub）](https://github.com/liusihang/Veyra-LocalizationPlus) 识别后，GtaSub 把中文字幕按游戏 HUD 的样子画在屏幕上：按当前播放位置走行、双语上下排、卡拉 OK 式逐句高亮。
+
+当前版本 **v1.4**。
+
+## 能干什么
+
+- **电台 / 播客**：广告、新闻播报、节目串场，按播出顺序滚动
+- **音乐歌词**：中文翻译 + 可选英文原句，按句同步；括号里的和声/背景音单独成行
+- **路人 / 电话**：街头闲聊、手机通话，两句一组的对白按说话人交替高亮
+- **警用频道**：dispatch 通报、警员回报、追捕状态，带单位与状态标签
+- **识别分支开关**：四路识别可以单独关掉（显示层实时生效），也可以「应用到引擎」后重启，真正省掉那一路的解析开销
+- **缺库提示**：字幕库不全时列出缺哪些文件、怎么补；点过「不再提醒」以后启动不再检查
+
+## 三个包，按需下
+
+GtaSub 自己不携带引擎和字幕库，它们来自 Veyra 官方 Release。三样东西放一起才能跑：
+
+| 包 | 内容 | 大致体积 |
+| --- | --- | --- |
+| `GtaSub_v1.4.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~215 KB |
+| `GtaSub_引擎.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | ~95 MB |
+| 字幕库（radio / music / npc / police） | `GameSub\<库名>\` 下的 sqlite 与 npy | 61 MB ~ 3.2 GB |
+
+四个库可以只下其中几个：缺哪一路就少哪一路字幕，其余照常工作。
+
+放置方式：把 `GameSub\` 整个文件夹放在 `GtaSub.exe` 旁边，库里再各自一个子文件夹。
+
+```
+GtaSub\
+├─ GtaSub.exe
+├─ GtaSub.ini
+└─ GameSub\
+   ├─ app\  libs\  runtime\  ui\
+   ├─ resources.json
+   ├─ radio\   music\   npc\   police\
+```
+
+详细步骤见 [docs/使用说明.md](docs/使用说明.md)，配图见 [docs/三包分装指南.png](docs/三包分装指南.png)。
+
+## 从源码构建
+
+单文件 C#，只依赖 .NET Framework 自带的 WinForms / System.Web.Extensions，不需要装 SDK：
+
+```
+csc.exe /nologo /unsafe /target:exe /optimize+ /out:GtaSub.exe ^
+  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll GtaSub.cs
+```
+
+`csc.exe` 在 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\`。覆盖正在运行的 exe 前先退出 GtaSub，否则报 CS0016。
+
+## 配置
+
+全部在 `GtaSub.ini`，设置窗口改完会写回同一份文件。`GtaSub.ini.example` 是默认模板，删掉 ini 再启动就会按默认值重建。
+
+`python` / `app` / `resources` / `db` / `config` 留空表示自动用 exe 同级的 `GameSub\`，整个文件夹挪位置不用改配置。
+
+## 目录
+
+```
+GtaSub.cs              主程序源码（单文件）
+GtaSub.ini.example     配置模板
+docs/                  使用说明、安装示意图、分装指南
+tools/                 打包与更新脚本（PowerShell）
+  updater.ps1            检查并增量更新
+  导入官方库包.ps1        把官方数据库包导入 GameSub
+  打包模块.ps1            生成发布包
+```
+
+## 与引擎的关系
+
+GtaSub 是**外挂**，不是引擎的分支：它通过标准输入输出和 `GameSub` 对话，不改引擎源码，也不碰游戏的 `resources.json`。
+
+- 引擎与字幕库：[liusihang/Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)
+- 游戏移植层：larp（Community Enhanced Fork，派生自 VIctory）
+
+## 许可
+
+GPL-3.0，见 [LICENSE](LICENSE)。引擎与字幕库的版权归其原作者，本仓库只放自己写的这部分代码。
+
+仓库不包含任何游戏文件、素材或提取数据；使用需要自备游戏本体。与游戏开发商、发行商无关。
