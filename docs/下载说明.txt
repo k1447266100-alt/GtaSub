@@ -1,0 +1,50 @@
+GtaSub v1.4 下载说明
+====================
+
+一共 6 个文件，按需要下，下完放成这样就能用：
+
+    GtaSub\
+    ├─ GtaSub.exe          ← 来自 GtaSub_v1.4.zip
+    ├─ GtaSub.ini          ← 同上
+    └─ GameSub\            ← 来自 GtaSub_引擎包.zip
+       ├─ app\ libs\ runtime\ ui\
+       ├─ resources.json
+       ├─ radio\           ← 来自 GameSub_库_radio.zip
+       ├─ music\           ← 来自 GameSub_库_music.zip
+       ├─ npc\             ← 来自 GameSub_库_npc.zip
+       └─ police\          ← 来自 GameSub_库_police.zip
+
+必须先下的两个：GtaSub_v1.4.zip（主程序）、GtaSub_引擎包.zip（引擎）。
+没有引擎只有主程序，启动会提示找不到 GameSub。
+
+字幕库可以只下其中几路，缺哪路就少哪路字幕，其余照常工作：
+  radio  电台 / 新闻 / 播客          60.6 MB
+  music  音乐歌词                    70.5 MB
+  npc    路人闲聊 / 电话通话         168.9 MB
+  police 警用频道                    3.12 GB（内存大头，装它四库齐全约 1 GB 内存）
+
+只装 radio + music 的话，引擎内存大约 160 MB。
+
+解压方式
+--------
+每个 zip 解开后都是一个文件夹（GameSub、radio、music……），直接拖进 GtaSub 目录，
+提示"是否合并/覆盖"就选是。不要解成 radio\radio\ 这种双层。
+
+校验
+----
+SHA256SUMS.txt 里是每个文件的哈希，PowerShell 里算：
+
+    Get-FileHash .\GtaSub_引擎包.zip -Algorithm SHA256
+
+对不上说明下载没下全，重下这一个就行。
+
+启动不了怎么办
+--------------
+1. 确认 GtaSub.exe 和 GameSub 文件夹在同一层
+2. 首次启动若提示缺库，按弹窗里列的文件名补对应的库包
+3. 日志在 GtaSub.exe 同目录的 gtasub.log
+
+来源与许可
+----------
+引擎与字幕库来自 liusihang/Veyra-LocalizationPlus，版权归原作者；
+GtaSub 本体 GPL-3.0。仓库：github.com/k1447266100-alt/GtaSub

@@ -17,16 +17,18 @@
 
 ## 三个包，按需下
 
-GtaSub 自己不携带引擎和字幕库，它们来自 Veyra 官方 Release。三样东西放一起才能跑：
+GtaSub 自己不携带引擎和字幕库，它们来自 Veyra 官方 Release。东西放一起才能跑。
 
-| 包 | 内容 | 体积 | 下载 |
-| --- | --- | --- | --- |
-| `GtaSub_v1.4.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~210 KB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GtaSub_引擎包.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 95.4 MB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_库_radio.zip` | 电台、新闻、播客字幕库 | 60.6 MB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_库_music.zip` | 音乐歌词库 | 70.5 MB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_库_npc.zip` | 路人闲聊、电话通话库 | 168.9 MB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_库_police.zip` | 警用频道库 | 3.12 GB | 网盘（待补链接） |
+最快的方式：[docs/下载说明.txt](docs/下载说明.txt) 里有目录树和最小安装组合，[docs/SHA256SUMS.txt](docs/SHA256SUMS.txt) 可以直接对着核哈希。
+
+| 包 | 内容 | 体积 | 必装 | 下载 |
+| --- | --- | --- | --- | --- |
+| `GtaSub_v1.4.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~210 KB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_引擎包.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 95.4 MB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_库_radio.zip` | 电台、新闻、播客字幕库 | 60.6 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_库_music.zip` | 音乐歌词库 | 70.5 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_库_npc.zip` | 路人闲聊、电话通话库 | 168.9 MB | 可选 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_库_police.zip` | 警用频道库 | 3.12 GB | 可选 | 网盘（待补链接） |
 
 四个库可以只下其中几个：缺哪一路就少哪一路字幕，其余照常工作；启动时会提示缺哪几个文件。
 

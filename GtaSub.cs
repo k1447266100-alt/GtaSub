@@ -1178,6 +1178,32 @@ class Hud : Form
         return p;
     }
 
+    // 状态卡行首图标（描边风格，跟原生 statusCard 的小图标对齐）
+    static void DrawRowIcon(Graphics g, string kind, float x, float cy, float s, Color c)
+    {
+        using (var pen = new Pen(c, Math.Max(1f, s * 0.09f)))
+        using (var br = new SolidBrush(c))
+        {
+            if (kind == "car")
+            {
+                using (var pth = RoundRect(new RectangleF(x, cy - s * 0.10f, s, s * 0.40f), s * 0.12f))
+                    g.DrawPath(pen, pth);
+                g.DrawLine(pen, x + s * 0.20f, cy - s * 0.10f, x + s * 0.33f, cy - s * 0.34f);
+                g.DrawLine(pen, x + s * 0.33f, cy - s * 0.34f, x + s * 0.67f, cy - s * 0.34f);
+                g.DrawLine(pen, x + s * 0.67f, cy - s * 0.34f, x + s * 0.80f, cy - s * 0.10f);
+                g.FillEllipse(br, x + s * 0.16f, cy + s * 0.22f, s * 0.18f, s * 0.18f);
+                g.FillEllipse(br, x + s * 0.66f, cy + s * 0.22f, s * 0.18f, s * 0.18f);
+            }
+            else if (kind == "pin")
+            {
+                g.DrawEllipse(pen, x + s * 0.22f, cy - s * 0.42f, s * 0.56f, s * 0.56f);
+                g.DrawLine(pen, x + s * 0.29f, cy + s * 0.08f, x + s * 0.50f, cy + s * 0.42f);
+                g.DrawLine(pen, x + s * 0.71f, cy + s * 0.08f, x + s * 0.50f, cy + s * 0.42f);
+                g.FillEllipse(br, x + s * 0.45f, cy - s * 0.19f, s * 0.10f, s * 0.10f);
+            }
+        }
+    }
+
     void RenderPlate()
     {
         var scr = Screen.PrimaryScreen.Bounds;
@@ -1445,12 +1471,13 @@ class Hud : Form
         switch (phase)
         {
             case "on_scene": return 0;
-            case "incoming": case "deploying": return 1;
-            case "pending": return 2;
-            case "reported": return 3;
-            case "unavailable": return 4;
-            case "leaving": return 5;
-            case "withdrawn": return 6;
+            case "incoming": return 1;
+            case "deploying": return 2;
+            case "pending": return 3;
+            case "reported": return 4;
+            case "unavailable": return 5;
+            case "leaving": return 6;
+            case "withdrawn": return 7;
             default: return 99;
         }
     }
@@ -1646,7 +1673,7 @@ class Hud : Form
         {
             string p = SV(loc, "place"), dir = SV(loc, "direction");
             if (p.Length == 0) p = SV(loc, "label");
-            if (p.Length > 0) rows.Add(new string[] { "最后位置", dir.Length > 0 ? p + " · " + dir : p });
+            if (p.Length > 0) rows.Add(new string[] { "最后位置", dir.Length > 0 ? p + " · " + dir : p, "", "pin" });
         }
         if (mob != null)
         {
@@ -1654,13 +1681,19 @@ class Hud : Form
             if (mv.Length == 0) mv = SV(mob, "model");
             if (mv.Length == 0) mv = SV(mob, "vehicleClass");
             if (mv.Length == 0 && SV(mob, "mode").ToLowerInvariant() == "foot") mv = "徒步";
-            if (mv.Length > 0) rows.Add(new string[] { "车辆", mv });
+            if (mv.Length > 0)
+            {
+                // 原生这行是「红色跑车」：颜色单独标红，车型跟颜色拼一起
+                string col = SV(mob, "colorLabel");
+                if (col.Length > 0 && mv.IndexOf(col) < 0) mv = col + mv;
+                rows.Add(new string[] { "载具", mv, col, "car" });
+            }
         }
         if (susp != null)
         {
             string sl = SV(susp, "label"), stt = SV(susp, "state").ToLowerInvariant();
             if (sl.Length == 0 && stt == "split") sl = "多名嫌犯 · 已分开";
-            if (sl.Length > 0) rows.Add(new string[] { "嫌犯", sl });
+            if (sl.Length > 0) rows.Add(new string[] { "嫌犯", sl, "", "" });
         }
         var app = SubDict(d, "appearance");
         if (app != null)
@@ -1671,7 +1704,7 @@ class Hud : Form
                 string sex = SV(app, "sex"), build = SV(app, "build"), age = SV(app, "age");
                 desc = (sex + (build.Length > 0 ? " · " + build : "") + (age.Length > 0 ? " · " + age : "")).Trim();
             }
-            if (desc.Length > 0) rows.Add(new string[] { "外观", desc });
+            if (desc.Length > 0) rows.Add(new string[] { "外观", desc, "", "" });
         }
         object cl;
         if (d.TryGetValue("clothing", out cl) && cl != null)
@@ -1697,16 +1730,17 @@ class Hud : Form
                     }
                     break;
                 }
-                if (partsOut.Count > 0) rows.Add(new string[] { "衣着", string.Join(" · ", partsOut.ToArray()) });
+                if (partsOut.Count > 0) rows.Add(new string[] { "衣着", string.Join(" · ", partsOut.ToArray()), "", "" });
             }
         }
         if (threat != null)
         {
             string tl = SV(threat, "label");
-            if (tl.Length > 0) rows.Add(new string[] { "威胁", tl });
+            if (tl.Length > 0) rows.Add(new string[] { "威胁", tl, "", "" });
         }
         // 支援单位：原生状态卡底部那排 chip，20 秒内有效，按阶段紧急度排序
         var deps = new List<string[]>();
+        var depAlarm = new List<bool>();
         object depObj;
         if (d.TryGetValue("deployments", out depObj) && depObj != null)
         {
@@ -1723,7 +1757,7 @@ class Hud : Form
                     keep.Add(it);
                 }
                 keep.Sort((a, b) => SupportRank(SupportPhase(SV(a, "stage"))).CompareTo(SupportRank(SupportPhase(SV(b, "stage")))));
-                foreach (var it in keep) deps.Add(new string[] { StageGlyph(SV(it, "stage")), StageLabel(it) });
+                foreach (var it in keep) { deps.Add(new string[] { StageGlyph(SV(it, "stage")), StageLabel(it) }); depAlarm.Add(SupportPhase(SV(it, "stage")) == "on_scene"); }
             }
         }
         if (rows.Count > 6) rows = rows.GetRange(0, 6);
@@ -1752,7 +1786,19 @@ class Hud : Form
             var sfR = (StringFormat)StringFormat.GenericTypographic.Clone();
             sfR.Alignment = StringAlignment.Far; sfR.LineAlignment = StringAlignment.Near; sfR.FormatFlags |= StringFormatFlags.NoWrap;
 
-            float cardW = 300 * unit * pScale;
+            // chip 宽度先量出来：三枚 chip 能挤一行时把卡加宽到刚好放下（原生也是按内容撑宽）
+            float chipGap0 = 6 * unit * pScale;
+            var chipWidths = new List<float>();
+            foreach (var dp in deps)
+            {
+                float g0 = gm.MeasureString(dp[0], fMeta, PointF.Empty, StringFormat.GenericTypographic).Width;
+                float l0 = gm.MeasureString(dp[1], fMeta, PointF.Empty, StringFormat.GenericTypographic).Width;
+                chipWidths.Add(20 * unit * pScale + g0 + 5 * unit * pScale + l0);
+            }
+            float chipRowW = 0;
+            foreach (float cw0 in chipWidths) chipRowW += cw0 + chipGap0;
+            if (chipWidths.Count > 0) chipRowW -= chipGap0;
+            float cardW = Math.Max(300 * unit * pScale, Math.Min(pad * 2 + chipRowW, 460 * unit * pScale));
             float valW = cardW - pad * 2 - labelW - colGap;
             float headH = fHead.GetHeight(gm), bodyH = fBody.GetHeight(gm), metaH = fMeta.GetHeight(gm);
 
@@ -1825,14 +1871,36 @@ class Hud : Form
 
                 for (int i = 0; i < rows.Count; i++)
                 {
+                    // 行首的小图标（载具 / 位置），跟原生 statusCard 一样是描边图标
+                    string icon = rows[i].Length > 3 ? rows[i][3] : "";
+                    float lx = pad;
+                    if (icon.Length > 0)
+                    {
+                        DrawRowIcon(g, icon, pad, y + metaH * 0.55f, 13 * unit * pScale, Color.FromArgb(181, 185, 192));
+                        lx = pad + 17 * unit * pScale;
+                    }
                     using (var lb = new SolidBrush(Color.FromArgb(181, 185, 192)))
-                        g.DrawString(rows[i][0], fMeta, lb, new RectangleF(pad, y + 2 * unit, labelW, metaH * 2.2f), sfL);
+                        g.DrawString(rows[i][0], fMeta, lb, new RectangleF(lx, y + 2 * unit, Math.Max(10, labelW - (lx - pad)), metaH * 2.2f), sfL);
                     float vx = pad + labelW + colGap;
                     float vy = y;
-                    foreach (var ln in wrapped[i])
+                    string red = rows[i].Length > 2 ? rows[i][2] : "";
+                    for (int li = 0; li < wrapped[i].Count; li++)
                     {
-                        using (var vb = new SolidBrush(Color.FromArgb(255, 255, 255)))
-                            g.DrawString(ln, fBody, vb, new RectangleF(vx, vy, valW + 2 * unit, bodyH * 2.2f), sfL);
+                        string ln = wrapped[i][li];
+                        if (li == 0 && red.Length > 0 && ln.StartsWith(red))
+                        {
+                            // 颜色词单独标红（红色跑车），其余仍白
+                            float rw = gm.MeasureString(red, fBody, PointF.Empty, StringFormat.GenericTypographic).Width;
+                            using (var rb2 = new SolidBrush(Color.FromArgb(237, 41, 57)))
+                                g.DrawString(red, fBody, rb2, new RectangleF(vx, vy, rw + 2 * unit, bodyH * 2.2f), sfL);
+                            using (var vb = new SolidBrush(Color.FromArgb(255, 255, 255)))
+                                g.DrawString(ln.Substring(red.Length), fBody, vb, new RectangleF(vx + rw, vy, Math.Max(4, valW + 2 * unit - rw), bodyH * 2.2f), sfL);
+                        }
+                        else
+                        {
+                            using (var vb = new SolidBrush(Color.FromArgb(255, 255, 255)))
+                                g.DrawString(ln, fBody, vb, new RectangleF(vx, vy, valW + 2 * unit, bodyH * 2.2f), sfL);
+                        }
                         vy += bodyH + lineGap;
                     }
                     y += wrapped[i].Count * bodyH + (wrapped[i].Count - 1) * lineGap + rowGap;
@@ -1855,16 +1923,18 @@ class Hud : Form
                             float lw = gm.MeasureString(lbl, fMeta, PointF.Empty, StringFormat.GenericTypographic).Width;
                             float cw = 20 * unit * pScale + gw + 5 * unit * pScale + lw;
                             var cr = new RectangleF(cx2, y, cw, chipH);
-                            using (var cb = new SolidBrush(Color.FromArgb(16, 255, 255, 255)))
-                            using (var cp = new Pen(Color.FromArgb(52, 255, 255, 255), Math.Max(1f, unit)))
+                            // 已到场＝红底红框（原生 alert chip），在途/部署中＝灰框
+                            bool alarm = idx < depAlarm.Count && depAlarm[idx];
+                            using (var cb = new SolidBrush(alarm ? Color.FromArgb(168, 74, 18, 20) : Color.FromArgb(16, 255, 255, 255)))
+                            using (var cp = new Pen(alarm ? Color.FromArgb(219, 214, 60, 62) : Color.FromArgb(52, 255, 255, 255), Math.Max(1f, unit)))
                             using (var cpath = RoundRect(cr, 4 * unit * pScale))
                             {
                                 g.FillPath(cb, cpath);
                                 g.DrawPath(cp, cpath);
                             }
-                            using (var gb = new SolidBrush(Color.FromArgb(200, 200, 200)))
+                            using (var gb = new SolidBrush(alarm ? Color.FromArgb(255, 233, 120, 118) : Color.FromArgb(200, 200, 200)))
                                 g.DrawString(gch, fMeta, gb, new RectangleF(cx2 + 8 * unit * pScale, y, gw + 3, chipH), sfV);
-                            using (var lb2 = new SolidBrush(Color.FromArgb(240, 240, 240)))
+                            using (var lb2 = new SolidBrush(alarm ? Color.FromArgb(255, 255, 255) : Color.FromArgb(240, 240, 240)))
                                 g.DrawString(lbl, fMeta, lb2, new RectangleF(cx2 + 8 * unit * pScale + gw + 5 * unit * pScale, y, lw + 3, chipH), sfV);
                             cx2 += cw + chipGap;
                         }
