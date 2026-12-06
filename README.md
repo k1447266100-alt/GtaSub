@@ -19,13 +19,20 @@
 
 GtaSub 自己不携带引擎和字幕库，它们来自 Veyra 官方 Release。三样东西放一起才能跑：
 
-| 包 | 内容 | 大致体积 |
-| --- | --- | --- |
-| `GtaSub_v1.4.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~215 KB |
-| `GtaSub_引擎.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | ~95 MB |
-| 字幕库（radio / music / npc / police） | `GameSub\<库名>\` 下的 sqlite 与 npy | 61 MB ~ 3.2 GB |
+| 包 | 内容 | 体积 | 下载 |
+| --- | --- | --- | --- |
+| `GtaSub_v1.4.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~210 KB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_引擎包.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 95.4 MB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_库_radio.zip` | 电台、新闻、播客字幕库 | 60.6 MB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_库_music.zip` | 音乐歌词库 | 70.5 MB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_库_npc.zip` | 路人闲聊、电话通话库 | 168.9 MB | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_库_police.zip` | 警用频道库 | 3.12 GB | 网盘（待补链接） |
 
-四个库可以只下其中几个：缺哪一路就少哪一路字幕，其余照常工作。
+四个库可以只下其中几个：缺哪一路就少哪一路字幕，其余照常工作；启动时会提示缺哪几个文件。
+
+`GameSub_库_police.zip` 超过 GitHub Release 单文件 2 GB 的上限，只能走网盘。它也是内存占用的大头：四库齐全时引擎私有内存约 1 GB，只装 radio + music 约 160 MB。
+
+每个包对应的 SHA-256 写在 Release 说明里，下完可以自己核一下。
 
 放置方式：把 `GameSub\` 整个文件夹放在 `GtaSub.exe` 旁边，库里再各自一个子文件夹。
 
