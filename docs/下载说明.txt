@@ -30,6 +30,12 @@ GtaSub v1.4 下载说明
 每个 zip 解开后都是一个文件夹（GameSub、radio、music……），直接拖进 GtaSub 目录，
 提示"是否合并/覆盖"就选是。不要解成 radio\radio\ 这种双层。
 
+网盘下载（百度网盘，全部文件都在里面）
+--------------------------------------
+链接：https://pan.baidu.com/s/1uiTvqkgPl-2NcUTy-6J3rA?pwd=9qgw
+提取码：9qgw
+GitHub 直连慢、或者下载到一半断了，就用这个。
+
 校验
 ----
 SHA256SUMS.txt 里是每个文件的哈希，PowerShell 里算：

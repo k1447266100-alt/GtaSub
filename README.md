@@ -28,13 +28,19 @@ GtaSub 自己不携带引擎和字幕库，它们来自 Veyra 官方 Release。�
 | `GameSub_库_radio.zip` | 电台、新闻、播客字幕库 | 60.6 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
 | `GameSub_库_music.zip` | 音乐歌词库 | 70.5 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
 | `GameSub_库_npc.zip` | 路人闲聊、电话通话库 | 168.9 MB | 可选 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_库_police.zip` | 警用频道库 | 3.12 GB | 可选 | 网盘（待补链接） |
+| `GameSub_库_police.zip` | 警用频道库 | 3.12 GB | 可选 | [网盘](https://pan.baidu.com/s/1uiTvqkgPl-2NcUTy-6J3rA?pwd=9qgw) |
 
 四个库可以只下其中几个：缺哪一路就少哪一路字幕，其余照常工作；启动时会提示缺哪几个文件。
 
 `GameSub_库_police.zip` 超过 GitHub Release 单文件 2 GB 的上限，只能走网盘。它也是内存占用的大头：四库齐全时引擎私有内存约 1 GB，只装 radio + music 约 160 MB。
 
 每个包对应的 SHA-256 写在 Release 说明里，下完可以自己核一下。
+
+### 网盘
+
+百度网盘里有全部文件（主程序、引擎、四路库，含 3.12 GB 的 police）：<https://pan.baidu.com/s/1uiTvqkgPl-2NcUTy-6J3rA?pwd=9qgw> ，提取码 `9qgw`。
+
+GitHub 直连慢、或 Release 附件下到一半断掉，就走这里。下完同样可以对着 [docs/SHA256SUMS.txt](docs/SHA256SUMS.txt) 核哈希。
 
 放置方式：把 `GameSub\` 整个文件夹放在 `GtaSub.exe` 旁边，库里再各自一个子文件夹。
 
