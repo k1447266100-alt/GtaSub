@@ -1003,6 +1003,7 @@ class Hud : Form
     // ---- 调整时的屏上预览：打开「位置微调」就在真位置画一句样例，关掉就收 ----
     // 用真实 HUD 画，所以字号/颜色/左右/上下微调全都是最终效果，不是示意图。
     static int previewMask;   // 1 主字幕 / 2 警用牌匾 / 4 警用额外条
+    public bool PreviewForce;   // 预览喂样例时绕开“同句 2 秒内不重弹”的防抖
     const string PreviewZh = "各单位注意，这是字幕位置预览，拖滑块看它怎么动";
     const string PreviewEn = "Attention all units, this is a subtitle position preview.";
     const string PreviewPolZh = "嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截";
@@ -1013,32 +1014,67 @@ class Hud : Form
         int want = (sub ? 1 : 0) | (police ? 6 : 0);
         long until = Worker.NowUs() + 900000000L;   // 15 分钟，够慢慢调
         var m = Current;
-        if ((want & 1) != 0 && (previewMask & 1) == 0 && m != null)
+        if ((want & 1) != 0 && m != null)
+        {
+            m.PreviewForce = true;
             try { m.ShowCaption(PreviewEn, PreviewZh, until, "电台"); } catch { }
-        if ((want & 2) != 0 && (previewMask & 2) == 0 && PoliceHud != null && Style.PoliceOn)
-            try { PoliceHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
-        if ((want & 4) != 0 && (previewMask & 4) == 0 && PoliceExtraHud != null && Style.PoliceOn && Style.PoliceExtra)
-            try { PoliceExtraHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
-        if ((want & 1) == 0 && (previewMask & 1) != 0 && m != null)
-            try { m.ShowCaption("", "", 0); } catch { }
-        if ((want & 2) == 0 && (previewMask & 2) != 0 && PoliceHud != null)
-            try { PoliceHud.ShowCaption("", "", 0); } catch { }
-        if ((want & 4) == 0 && (previewMask & 4) != 0 && PoliceExtraHud != null)
-            try { PoliceExtraHud.ShowCaption("", "", 0); } catch { }
+        }
+        if ((want & 2) != 0 && PoliceHud != null && Style.PoliceOn)
+        {
+            PoliceHud.PreviewForce = true;
+            try { PoliceHud.SetVisible(true); PoliceHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
+        }
+        if ((want & 4) != 0 && PoliceExtraHud != null && Style.PoliceOn)
+        {
+            PoliceExtraHud.PreviewForce = true;
+            try { PoliceExtraHud.SetVisible(true); PoliceExtraHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
+        }
+        if ((want & 1) == 0 && m != null)
+        { m.PreviewForce = false; try { m.ShowCaption("", "", 0); } catch { } }
+        if ((want & 2) == 0 && PoliceHud != null)
+        { PoliceHud.PreviewForce = false; try { PoliceHud.ShowCaption("", "", 0); } catch { } }
+        if ((want & 4) == 0 && PoliceExtraHud != null)
+        { PoliceExtraHud.PreviewForce = false; try { PoliceExtraHud.ShowCaption("", "", 0); } catch { } }
         previewMask = want;
     }
 
-    // 只预览警用“多加的那一条”，不惊动牌匾
+    // 只预览警用“多加的那一条”，不惊动牌匾；开关没勾也照样把它临时放出来，不然用户看不到自己在调什么
     public static void PreviewExtra()
     {
-        PreviewOff();
+        PreviewAdjust(false, false);
         var xe = PoliceExtraHud;
-        if (xe != null && Style.PoliceOn && Style.PoliceExtra)
-            try { xe.ShowCaption(PreviewPolEn, PreviewPolZh, Worker.NowUs() + 900000000L, "调度中心"); } catch { }
-        previewMask |= 4;
+        if (xe != null && Style.PoliceOn)
+        {
+            xe.PreviewForce = true;
+            try { xe.SetVisible(true); xe.ShowCaption(PreviewPolEn, PreviewPolZh, Worker.NowUs() + 900000000L, "调度中心"); } catch { }
+            previewMask |= 4;
+        }
     }
 
     public static void PreviewOff() { PreviewAdjust(false, false); PreviewMusic(false); }
+
+    // 设置里改别的项（比如把“额外加一条”关掉）会把预览窗口隐藏掉；
+    // 只要预览还开着，就把样例重新贴回去，免得用户以为预览坏了
+    public static void RefreshPreview()
+    {
+        if (previewMask == 0) return;
+        long until = Worker.NowUs() + 900000000L;
+        if ((previewMask & 1) != 0 && Current != null)
+        {
+            Current.PreviewForce = true;
+            try { Current.ShowCaption(PreviewEn, PreviewZh, until, "电台"); } catch { }
+        }
+        if ((previewMask & 2) != 0 && PoliceHud != null)
+        {
+            PoliceHud.PreviewForce = true;
+            try { PoliceHud.SetVisible(true); PoliceHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
+        }
+        if ((previewMask & 4) != 0 && PoliceExtraHud != null)
+        {
+            PoliceExtraHud.PreviewForce = true;
+            try { PoliceExtraHud.SetVisible(true); PoliceExtraHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
+        }
+    }
 
     // 调歌词时屏上给一条样例歌：把 demo 曲喂给歌词面板，拖字号/宽度/高低时它自己重排
     public static bool MusicPreviewOn;
@@ -1201,9 +1237,10 @@ class Hud : Form
         if (until > 0 && until < minUntil) untilUs = minUntil;
         graceUntilUs = 0;
         // 刚收掉的同一句又被推回来（识别窗口重复覆盖）时不要再弹，避免闪一下
-        if ((line1.Length > 0 || line2.Length > 0) && line1 == lastHiddenText && Worker.NowUs() - lastHiddenUs < 2000000) return;
+        // 预览不受这套防抖约束，否则关掉再开就再也看不见样例
+        if (!PreviewForce && (line1.Length > 0 || line2.Length > 0) && line1 == lastHiddenText && Worker.NowUs() - lastHiddenUs < 2000000) return;
         // 识别偶尔会把已经认全的整句缩水成片段，屏幕上就是"字变少了"；3 秒内不接受缩水版本
-        if (old1.Length > 4 && line1.Length > 0 && line1.Length < old1.Length
+        if (!PreviewForce && old1.Length > 4 && line1.Length > 0 && line1.Length < old1.Length
             && old1.IndexOf(line1, StringComparison.Ordinal) >= 0 && Worker.NowUs() - lastChangeUs < 3000000) return;
         // 同一条字幕会被反复下发（每次识别窗口都要重发一遍）：只续期，不重绘、不重置滚动
         bool same = old1 == line1 && old2 == line2 && (line1.Length > 0 || line2.Length > 0);
@@ -4006,9 +4043,19 @@ class SettingsForm : Form
 
         subSize.ValueChanged += (s2, e) => Apply();
         musSize.ValueChanged += (s2, e) => Apply();
-        musOn.CheckedChanged += (s2, e) => Apply();
+        musOn.CheckedChanged += (s2, e) =>
+        {
+            if (loading) return;
+            loading = true; brMusic.Checked = musOn.Checked; loading = false;
+            Apply();
+        };
         musEn.CheckedChanged += (s2, e) => Apply();
-        policeOn.CheckedChanged += (s2, e) => Apply();
+        policeOn.CheckedChanged += (s2, e) =>
+        {
+            if (loading) return;
+            loading = true; brPolice.Checked = policeOn.Checked; loading = false;
+            Apply();
+        };
         subShiftX.ValueChanged += (s2, e) => { subShiftXVal.Text = ShiftWordX(subShiftX.Value); Apply(); };
         subShiftY.ValueChanged += (s2, e) => { subShiftYVal.Text = ShiftWordY(subShiftY.Value); Apply(); };
         polShiftX.ValueChanged += (s2, e) => { polShiftXVal.Text = ShiftWordX(polShiftX.Value); Apply(); };
@@ -4019,8 +4066,18 @@ class SettingsForm : Form
         capOn.CheckedChanged += (s2, e) => Apply();
         brRadio.CheckedChanged += (s2, e) => Apply();
         brNpc.CheckedChanged += (s2, e) => Apply();
-        brPolice.CheckedChanged += (s2, e) => Apply();
-        brMusic.CheckedChanged += (s2, e) => Apply();
+        brPolice.CheckedChanged += (s2, e) =>
+        {
+            if (loading) return;
+            loading = true; policeOn.Checked = brPolice.Checked; loading = false;
+            Apply();
+        };
+        brMusic.CheckedChanged += (s2, e) =>
+        {
+            if (loading) return;
+            loading = true; musOn.Checked = brMusic.Checked; loading = false;
+            Apply();
+        };
         autoGame.CheckedChanged += (s2, e) => Apply();
         exitWithGame.CheckedChanged += (s2, e) => Apply();
         runStartup.CheckedChanged += (s2, e) => Apply();
@@ -4229,6 +4286,8 @@ class SettingsForm : Form
 
     // 警用字幕（普通字幕条形式）的调整窗：字号 / 颜色 / 左右位置 / 微调，带预览。
     // 只动普通条这一套参数，牌匾那套（字号/左右/微调）仍在设置面板里就地调。
+    public void OpenPoliceAdjustForTest() { OpenPoliceAdjust(); }
+
     void OpenPoliceAdjust()
     {
         float s = uiScale;
@@ -4298,9 +4357,24 @@ class SettingsForm : Form
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
                 g.Clear(Color.FromArgb(18, 18, 18));
+                // 上半截先画那条牌匾（卡片 + 频道色轨 + 徽标 + 频道字），下半截才是要调的字幕条，
+                // 这样一眼能看出两者的上下关系和间距
+                var plateRect = new RectangleF(8, 6, Math.Min(prev.Width - 16, 300 * s), 34 * s);
+                using (var card = new SolidBrush(Color.FromArgb(120, 26, 28, 32)))
+                    g.FillRectangle(card, plateRect);
+                using (var rail = new SolidBrush(Color.FromArgb(200, 96, 140, 190)))
+                    g.FillRectangle(rail, plateRect.X, plateRect.Y, 3 * s, plateRect.Height);
+                using (var badge = new SolidBrush(Color.FromArgb(60, 233, 224, 198)))
+                    g.FillRectangle(badge, plateRect.X + 8 * s, plateRect.Y + 7 * s, 84 * s, 20 * s);
+                using (var bf = new Font("Microsoft YaHei UI", 9f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var bt = new SolidBrush(Color.FromArgb(233, 224, 198)))
+                    g.DrawString("调度中心", bf, bt, plateRect.X + 12 * s, plateRect.Y + 9 * s);
+                using (var pf = new Font("Microsoft YaHei UI", 10f * s, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var pt2 = new SolidBrush(Color.FromArgb(235, 235, 235)))
+                    g.DrawString("嫌疑车辆正沿滨海大道向北逃窜", pf, pt2, plateRect.X + 100 * s, plateRect.Y + 8 * s);
                 // 底纹，方便看清浅色字/深色字
                 using (var band = new SolidBrush(Color.FromArgb(48, 48, 48)))
-                    g.FillRectangle(band, 0, prev.Height / 2, prev.Width, prev.Height / 2);
+                    g.FillRectangle(band, 0, prev.Height / 2 + 30 * s, prev.Width, prev.Height - prev.Height / 2 - 30 * s);
                 string sample = "嫌疑车辆正沿滨海大道向北逃窜";
                 // 预览按真实字号的三分之二画，窗口塞得下又看得出大小差别
                 float fs = Math.Max(11, sizeVal * 0.66f) * s;
@@ -4309,7 +4383,7 @@ class SettingsForm : Form
                 using (var shb = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
                 {
                     var sf2 = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-                    var r = new RectangleF(8, 0, prev.Width - 16, prev.Height);
+                    var r = new RectangleF(8, 44 * s, prev.Width - 16, prev.Height - 48 * s);
                     g.DrawString(sample, fp, shb, new RectangleF(r.X, r.Y + 2f, r.Width, r.Height), sf2);
                     g.DrawString(sample, fp, tb, r, sf2);
                 }
@@ -4364,6 +4438,7 @@ class SettingsForm : Form
                 Style.PoliceExtraSize = oSize; Style.PoliceExtraColor = oCol;
                 Style.PoliceExtraSide = oSide; Style.PoliceExtraShiftX = oSX; Style.PoliceExtraShiftY = oSY;
                 try { if (xh != null) xh.ApplyStyle(); } catch { }
+                Hud.RefreshPreview();   // 取消只回滚数值，屏上那条样例留着，方便继续比
                 return;
             }
         }
@@ -4657,10 +4732,10 @@ class SettingsForm : Form
             Style.MultiLane = multiLane.Checked;
             Style.BrRadio = brRadio.Checked;
             Style.BrNpc = brNpc.Checked;
-            // 警用 / 歌词 在「识别分支」和各自分组里各有一个勾：任何一个取消就算关，
-            // 同步回来免得两处显示不一致（用户被“勾着却不出”坑过）
-            Style.PoliceOn = policeOn.Checked && brPolice.Checked;
-            Style.MusicOn = musOn.Checked && brMusic.Checked;
+            // 警用 / 歌词 在「识别分支」和各自分组里各有一个勾，本来就指同一个开关：
+            // 点哪个都行，另一个跟着走（早先是 && 写回，结果一个没勾上就把另一个也按死，再也打不开）
+            Style.PoliceOn = brPolice.Checked;
+            Style.MusicOn = brMusic.Checked;
             loading = true;
             policeOn.Checked = Style.PoliceOn; brPolice.Checked = Style.PoliceOn;
             musOn.Checked = Style.MusicOn; brMusic.Checked = Style.MusicOn;
@@ -4685,6 +4760,7 @@ class SettingsForm : Form
             Style.PoliceShiftY = polShiftY.Value;
             if (runStartup.Checked != IsStartupEnabled()) SetStartup(runStartup.Checked);
             Style.Raise();
+            Hud.RefreshPreview();   // 改动可能把预览窗口藏了，还开着就贴回去
         }
         finally { applying = false; }
     }
@@ -5014,6 +5090,7 @@ static class Program
         bool demo = false;
         bool dump = false;
         bool openSettingsOnStart = false;
+        bool polAdjTest = false;
         bool musicTest = false;
         bool policeTest = false;
         bool laneTest = false;
@@ -5026,6 +5103,7 @@ static class Program
             else if (a == "--debug") Worker.DebugRaw = true;
             else if (a == "--demo") { hud = true; demo = true; Hud.Tint = true; }
             else if (a == "--settings") { hud = true; openSettingsOnStart = true; }
+            else if (a == "--poladj") { hud = true; openSettingsOnStart = true; polAdjTest = true; }
             else if (a == "--musictest") { hud = true; musicTest = true; }
             else if (a == "--poltest") { hud = true; policeTest = true; }
             else if (a == "--lanetest") { hud = true; laneTest = true; }
@@ -5455,25 +5533,35 @@ static class Program
         // 设置面板「应用到引擎」：重写清单然后重启 worker（引擎只在启动时读清单）
         ApplyBranches = () =>
         {
-            if (!useRes) return;
+            // 点完没反馈最容易被当成“没反应”：每一步都在屏幕上回一句
+            Action<string> tell = msg =>
+            {
+                Say("  [分支] " + msg);
+                try { var c = Hud.Current; if (c != null) c.ShowCaption("", msg, Worker.NowUs() + 3000000); } catch { }
+            };
+            if (!useRes)
+            {
+                tell("引擎目录没就绪（缺 resources.json），分支清单没写；字幕照旧，先确认 GameSub 放对了");
+                return;
+            }
             try
             {
                 string mp, me;
                 if (!WriteBranchManifest(resources, out mp, out me))
                 {
-                    Say("  [分支] 清单写入失败：" + me);
+                    tell("清单写入失败：" + me);
                     return;
                 }
                 engineRes[0] = mp;
                 if (worker != null)
                 {
-                    Say("  [分支] 开关已改，重启引擎：" + Path.GetFileName(mp));
                     stopEngine();
                     startEngine();
+                    tell("分支已应用，引擎已重启");
                 }
-                else Say("  [分支] 引擎没在跑，下次启动游戏时按新清单加载");
+                else tell("分支已保存，引擎没在跑，下次启动游戏时按新清单加载");
             }
-            catch (Exception ex) { Say("  [分支] 应用失败：" + ex.Message); }
+            catch (Exception ex) { tell("应用失败：" + ex.Message); }
         };
 
         if (hud)
@@ -5545,7 +5633,17 @@ static class Program
             if (openSettingsOnStart)
             {
                 var tOpen = new System.Windows.Forms.Timer { Interval = 600 };
-                tOpen.Tick += (s2, e) => { tOpen.Stop(); showSettings(); };
+                tOpen.Tick += (s2, e) =>
+                {
+                    tOpen.Stop();
+                    showSettings();
+                    if (polAdjTest)
+                    {
+                        var tAdj = new System.Windows.Forms.Timer { Interval = 800 };
+                        tAdj.Tick += (s3, e3) => { tAdj.Stop(); settings.OpenPoliceAdjustForTest(); };
+                        tAdj.Start();
+                    }
+                };
                 tOpen.Start();
             }
             Style.Changed += () =>
