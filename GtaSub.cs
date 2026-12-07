@@ -787,6 +787,9 @@ static class Style
     public static int PoliceExtraShiftY = 0;  // 上下微调（占屏高百分比）
     public static bool AutoScale = true;      // 按屏幕分辨率自动缩放（1920×1080 = 1.0）
     public static bool CheckLibs = true;      // 启动时检查字幕库完整性（「不再提醒」会关掉它）
+    // 多路同时显示：电台照旧走主字幕条，路人/电话另开一条车道贴在它上面，
+    // 两路同时说话各有各的行，互不顶掉。关掉就是老行为（只显示一路）。
+    public static bool MultiLane = false;
     public static string LauncherCmd = "";    // 启动器 cmd（随游戏一起打开时往里写一行）
 
     // 界面统一缩放系数。开了自动缩放就按当前屏幕的物理分辨率算（1920×1080 = 1.0），
@@ -989,8 +992,13 @@ class Hud : Form
     public static Hud Current;
     public static Hud PoliceHud;      // 警情独立的第二条字幕条（牌匾 + 状态卡）
     public static Hud PoliceExtraHud; // 警用「普通字幕条」那条（第三条，可选）
-    // 0 = 主字幕条，1 = 警情牌匾条，2 = 警用普通字幕条（不抢热键、不写 Style）
+    public static Hud NpcLaneHud;     // 路人/电话单独的车道（第四条，可选）
+    // 0 = 主字幕条，1 = 警情牌匾条，2 = 警用普通字幕条，3 = 普通车道（路人/电话等）
     public int PoliceMode;
+    // 车道对应的识别分支（npc / radio / ...），只对 PoliceMode == 3 有意义
+    public string LaneKind = "";
+    public static bool DumpNextLane;
+    public static string DumpLaneName = "lane";
     public bool IsPolice { get { return PoliceMode != 0; } }
 
     public Hud(int size, string pos) : this(size, pos, 0) { }
@@ -1003,7 +1011,8 @@ class Hud : Form
         bool police = policeMode != 0;
         if (policeMode == 0) Current = this;
         else if (policeMode == 2) PoliceExtraHud = this;
-        else PoliceHud = this;
+        else if (policeMode == 1) PoliceHud = this;
+        else NpcLaneHud = this;
         scale = Style.K();
         fontSize = (int)((size < 0 ? 30 : size) * scale);
         if (!police)
@@ -1039,6 +1048,8 @@ class Hud : Form
     public void ApplyStyle()
     {
         scale = Style.K();   // 分辨率/缩放变了（或换了显示器）这里会跟着重算
+        // 普通车道自己做排版（尺寸随文字走，位置跟着主字幕条堆），不走主条这套固定几何
+        if (PoliceMode == 3) { Render(); return; }
         fontSize = (int)(Math.Max(8, Style.SubSize) * scale);
         var scr = Screen.PrimaryScreen.Bounds;
         Width = Math.Min((int)(scr.Width * 0.82), (int)(1600 * scale));
@@ -1513,6 +1524,126 @@ class Hud : Form
             }
         }
     }
+    // ---------- 普通车道：路人/电话这类单独一条 ----------
+    // 观感跟主字幕条一致（同字号、同颜色、同描边、超宽同样滚），但单独占一行：
+    // 主条在底部就贴主条上沿往上堆，主条在顶部就贴下沿往下堆；撞到警用牌匾时
+    // 再往上跳一层。移动带迟滞，牌匾状态卡每秒刷新也不会让这条抖。
+    void RenderLane()
+    {
+        var scr = Screen.PrimaryScreen.Bounds;
+        float unit = scr.Width / 1920f;
+        string primary = (line1 ?? "").Trim();
+        string source = (line2 ?? "").Trim();
+        bool hasCap = visibleOn && (primary.Length > 0 || source.Length > 0);
+        if (!hasCap)
+        {
+            tickerOverflow = tickerOverflowSrc = 0f;
+            if (Width != 1 || Height != 1) { Width = 1; Height = 1; }
+            return;
+        }
+
+        float k = Style.K();
+        int px = Math.Max(11, (int)Math.Round(Math.Max(8, Style.SubSize) * k));
+        int pxSrc = Math.Max(9, (int)Math.Round(px * 0.80f));
+        float pad = 10 * unit, gapLine = 3 * unit;
+        int wi, hi;
+        float inner;
+
+        using (var gm = Graphics.FromHwnd(IntPtr.Zero))
+        using (var f1 = new Font("Microsoft YaHei UI", px, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var f2 = new Font("Microsoft YaHei UI", pxSrc, FontStyle.Regular, GraphicsUnit.Pixel))
+        {
+            var tgn = StringFormat.GenericTypographic;
+            float w1 = primary.Length > 0 ? gm.MeasureString(primary, f1, PointF.Empty, tgn).Width : 0f;
+            float w2 = source.Length > 0 ? gm.MeasureString(source, f2, PointF.Empty, tgn).Width : 0f;
+            float h1 = f1.GetHeight(gm), h2 = f2.GetHeight(gm);
+            float maxW = scr.Width * 0.82f;
+            float need = Math.Max(w1, w2) * 1.08f + pad * 2;
+            wi = (int)Math.Ceiling(Math.Min(maxW, Math.Max(160 * unit, need))) + 1;
+            hi = (int)Math.Ceiling(h1 + (source.Length > 0 ? gapLine + h2 : 0f) + pad * 2) + 1;
+            inner = Math.Max(20f, wi - 1 - pad * 2);
+            tickerOverflow = Math.Max(0f, w1 - inner);
+            tickerOverflowSrc = Math.Max(0f, w2 - inner);
+
+            using (var bmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                    var sf = (StringFormat)StringFormat.GenericTypographic.Clone();
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Near;
+                    sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    // 主字幕条没有底色，靠一层黑影保证浅色场景也读得清
+                    using (var sh = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
+                    using (var tb = new SolidBrush(Style.SubColor))
+                    using (var eb = new SolidBrush(Style.Blend(Style.SubColor, Color.Black, 0.10f)))
+                    {
+                        float sy = pad + Math.Max(1f, 2 * unit);
+                        g.DrawString(primary, f1, sh, new RectangleF(pad, sy, inner, h1 * 2.2f), sf);
+                        if (source.Length > 0)
+                            g.DrawString(source, f2, sh, new RectangleF(pad, sy + h1 + gapLine, inner, h2 * 2.2f), sf);
+                        var st = g.Save();
+                        g.SetClip(new RectangleF(pad, 0, inner, hi));
+                        g.DrawString(primary, f1, tb, new RectangleF(pad - Math.Min(tickerOff, tickerOverflow), pad,
+                            Math.Max(inner, w1) + 6, h1 * 2.2f), sf);
+                        if (source.Length > 0)
+                            g.DrawString(source, f2, eb, new RectangleF(pad - Math.Min(tickerOff, tickerOverflowSrc), pad + h1 + gapLine,
+                                Math.Max(inner, w2) + 6, h2 * 2.2f), sf);
+                        g.Restore(st);
+                    }
+                }
+                Premultiply(bmp);
+
+                int dx = (int)Math.Round(scr.Width * Style.SubShiftX / 100f);
+                int gapLane = (int)(8 * unit);
+                int top;
+                var main = Current;
+                bool anchored = main != null && main != this && main.Visible && main.Height > 8;
+                if (anchored) top = Style.SubPos == "top" ? main.Top + main.Height + gapLane : main.Top - gapLane - hi;
+                else top = (int)Math.Round(scr.Height * 0.76f) - hi;
+                // 牌匾是禁区：压上去就往上让一层（牌匾带徽标和状态卡，不该被字幕推着走）
+                var plate = PoliceHud;
+                if (plate != null && plate != this && plate.Visible && plate.Height > 8
+                    && !(anchored && plate == main))
+                {
+                    int l = anchored || Style.SubSide == "center" ? (scr.Width - wi) / 2 + dx : dx;
+                    if (Style.SubSide == "right") l = scr.Width - wi + dx;
+                    bool overlapX = l < plate.Right && l + wi > plate.Left;
+                    if (overlapX && top + hi > plate.Top - gapLane / 2 && top < plate.Bottom + gapLane)
+                        top = plate.Top - gapLane - hi;
+                }
+                // 迟滞：牌匾高度每秒都在变，差不到 6 逻辑像素就别动，免得抖
+                if (Width == wi && Height == hi && Math.Abs(top - Top) < (int)(6 * unit)) top = Top;
+
+                if (Style.SubSide == "left") Left = dx;
+                else if (Style.SubSide == "right") Left = scr.Width - wi + dx;
+                else Left = (scr.Width - wi) / 2 + dx;
+                Top = top;
+                if (Left < 0) Left = 0;
+                if (Left > scr.Width - wi) Left = Math.Max(0, scr.Width - wi);
+                if (Top < 0) Top = 0;
+                if (Top > scr.Height - hi) Top = Math.Max(0, scr.Height - hi);
+                if (Width != wi || Height != hi) { Width = wi; Height = hi; }
+                if (DumpNextLane)
+                {
+                    DumpNextLane = false;
+                    try
+                    {
+                        bmp.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "lane-" + DumpLaneName + ".png"),
+                            System.Drawing.Imaging.ImageFormat.Png);
+                        Log(string.Format("dump(lane {0}) line1='{1}' line2='{2}' size={3}x{4} at=({5},{6})",
+                            DumpLaneName, primary, source, wi, hi, Left, Top));
+                    }
+                    catch (Exception ex) { Log("lane dump failed " + ex.Message); }
+                }
+                Apply(bmp);
+            }
+        }
+    }
+
     // ---------- 警情状态卡（原生 PoliceChannelOverlay 的 statusCard） ----------
     Dictionary<string, object> policeStatus;
     long policeLostUs;      // worker 下发 null 的时刻；0 = 当前有有效状态
@@ -2225,6 +2356,7 @@ class Hud : Form
         if (IsPolice)
         {
             if (PoliceMode == 2) RenderExtraPolice();
+            else if (PoliceMode == 3) RenderLane();
             else RenderPlate();
             return;
         }
@@ -3394,7 +3526,7 @@ class SettingsForm : Form
     Button subColor, musColor, musColor2, musColor3;
     CheckBox subPosB, subPosT;
     string subPosVal = "bottom";
-    CheckBox musOn, musEn, autoGame, capOn, exitWithGame, runStartup, policeOn, autoScale, checkLibs;
+    CheckBox musOn, musEn, autoGame, capOn, exitWithGame, runStartup, policeOn, autoScale, checkLibs, multiLane;
         CheckBox policeExtra;
         Button policeAdjBtn;
     CheckBox hookCmd;
@@ -3431,7 +3563,7 @@ class SettingsForm : Form
         TopMost = true;
         ShowInTaskbar = true;
 
-        var gs = new GroupBox { Text = "字幕", Left = 14, Top = 12, Width = 572, Height = 136 };
+        var gs = new GroupBox { Text = "字幕", Left = 14, Top = 12, Width = 572, Height = 170 };
         gsBox = gs;
         capOn = new CheckBox { Text = "显示字幕（Shift+F7 也可以切）", Left = 18, Top = 24, Width = 320, Height = 26, Checked = Style.CaptionsOn };
         gs.Controls.Add(capOn);
@@ -3487,7 +3619,17 @@ class SettingsForm : Form
         subPosBtn.Click += (s2, e) => { subPosOpen = !subPosOpen; LayoutPanels(); };
         gs.Controls.Add(subPosBtn);
 
-        subShiftPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 80, Visible = false };
+        // 多路同时显示：电台还是主条，路人/电话另开一条贴在它上面，互不顶掉
+        multiLane = new CheckBox
+        {
+            Text = "多路同时显示（路人/电话另起一条，贴在主条上面）",
+            Left = 18, Top = 126, Width = 420, Height = 26,
+            Checked = Style.MultiLane
+        };
+        multiLane.Click += (s2, e) => Apply();
+        gs.Controls.Add(multiLane);
+
+        subShiftPanel = new Panel { Left = 0, Top = 156, Width = 566, Height = 80, Visible = false };
         subShiftPanel.Controls.Add(Lbl("左右", 18, 12, 52));
         subShiftX = new TrackBar
         {
@@ -4152,7 +4294,7 @@ class SettingsForm : Form
         subPosBtn.Text = subPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         polPosBtn.Text = polPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         musPosBtn.Text = musPosOpen ? "位置微调 ▴" : "位置微调 ▾";
-        int gsH = subPosOpen ? 200 : 136, gmH = musPosOpen ? 200 : 136, gpH = polPosOpen ? 232 : 168, gbH = 92;
+        int gsH = subPosOpen ? 236 : 170, gmH = musPosOpen ? 200 : 136, gpH = polPosOpen ? 232 : 168, gbH = 92;
         gsBox.Height = (int)(gsH * k);
         gmBox.Top = (int)((12 + gsH + 8) * k);
         gmBox.Height = (int)(gmH * k);
@@ -4209,6 +4351,7 @@ class SettingsForm : Form
             subPosVal = Style.SubPos == "top" ? "top" : "bottom";
         subPosB.Checked = subPosVal != "top"; subPosT.Checked = subPosVal == "top";
             capOn.Checked = Style.CaptionsOn;
+            multiLane.Checked = Style.MultiLane;
             brRadio.Checked = Style.BrRadio;
             brNpc.Checked = Style.BrNpc;
             brPolice.Checked = Style.PoliceOn;
@@ -4305,6 +4448,7 @@ class SettingsForm : Form
         Style.PoliceOn = true; Style.PoliceSize = 16; Style.PolicePos = "left";
         policeOn.Checked = true; policeSize.Value = 16; polSideVal = "left"; polSideL.Checked = true; polSideR.Checked = false;
         Style.PoliceExtra = false;
+        Style.MultiLane = false; multiLane.Checked = false;
         Style.PoliceExtraSize = 30; Style.PoliceExtraColor = Color.FromArgb(250, 250, 250);
         Style.PoliceExtraSide = "center"; Style.PoliceExtraShiftX = 0; Style.PoliceExtraShiftY = 0;
         policeExtra.Checked = false;
@@ -4333,6 +4477,7 @@ class SettingsForm : Form
             Style.SubSize = (int)subSize.Value;
             Style.SubPos = subPosVal;
             Style.CaptionsOn = capOn.Checked;
+            Style.MultiLane = multiLane.Checked;
             Style.BrRadio = brRadio.Checked;
             Style.BrNpc = brNpc.Checked;
             // 警用 / 歌词 在「识别分支」和各自分组里各有一个勾：任何一个取消就算关，
@@ -4601,6 +4746,7 @@ static class Program
         ini["police_size"] = Style.PoliceSize.ToString(CultureInfo.InvariantCulture);
         ini["police_side"] = Style.PolicePos;
         ini["police_extra"] = Style.PoliceExtra ? "on" : "off";
+        ini["multi_lane"] = Style.MultiLane ? "on" : "off";
         
         ini["police_extra_size"] = Style.PoliceExtraSize.ToString(CultureInfo.InvariantCulture);
         ini["police_extra_color"] = Style.ToHex(Style.PoliceExtraColor);
@@ -4692,6 +4838,7 @@ static class Program
         bool openSettingsOnStart = false;
         bool musicTest = false;
         bool policeTest = false;
+        bool laneTest = false;
         foreach (var a in args)
         {
             if (a == "--console") hud = false;
@@ -4702,6 +4849,7 @@ static class Program
             else if (a == "--settings") { hud = true; openSettingsOnStart = true; }
             else if (a == "--musictest") { hud = true; musicTest = true; }
             else if (a == "--poltest") { hud = true; policeTest = true; }
+            else if (a == "--lanetest") { hud = true; laneTest = true; }
             else if (a == "--version")
             {
                 Console.WriteLine("GtaSub " + Ver);
@@ -4712,7 +4860,7 @@ static class Program
         string dir = AppDomain.CurrentDomain.BaseDirectory;
         string iniPath = Path.Combine(dir, "GtaSub.ini");
         // 同一份 GtaSub 只允许跑一个：两个实例会抢同一个回环设备，字幕会错乱
-        if (hud && !demo && !musicTest && !policeTest)
+        if (hud && !demo && !musicTest && !policeTest && !laneTest)
         {
             string tag = Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetFullPath(dir)))
                 .Replace('/', '_').Replace('+', '-').Replace('=', ' ');
@@ -4776,6 +4924,7 @@ static class Program
         try { Style.PoliceSize = int.Parse(Get(ini, "police_size", "16"), CultureInfo.InvariantCulture); } catch { Style.PoliceSize = 16; }
         Style.PolicePos = Get(ini, "police_side", "left");
         Style.PoliceExtra = Get(ini, "police_extra", "off") == "on";
+        Style.MultiLane = Get(ini, "multi_lane", "off") == "on";
         
         try { Style.PoliceExtraSize = int.Parse(Get(ini, "police_extra_size", "30"), CultureInfo.InvariantCulture); } catch { Style.PoliceExtraSize = 30; }
         Style.PoliceExtraColor = Style.Parse(Get(ini, "police_extra_color", "#FAFAFA"), Color.FromArgb(250, 250, 250));
@@ -4930,6 +5079,44 @@ static class Program
             {
                 w.OnCaption += (src, tr, until, spk, kind, chans) =>
                 {
+                    // 多路同时显示：引擎每一路都带着自己的 kind / 文本 / 到期时间，
+                    // 这一支就按路分发——警用走牌匾，路人走独立车道，电台走主条，
+                    // 歌词只走右侧面板。默认不开，开了才有第二第三条同时挂屏。
+                    if (Style.MultiLane && chans != null && chans.Count > 0)
+                    {
+                        var lane = Hud.NpcLaneHud;
+                        int shown = 0;
+                        foreach (var c in chans)
+                        {
+                            string k = (c.Kind ?? "").Length > 0 ? c.Kind : c.Channel;
+                            if (!Style.BranchOn(k)) continue;
+                            long cu = c.Until > 0 ? c.Until : Worker.NowUs() + 6000000;
+                            if (k == "music") continue;
+                            if (k == "police")
+                            {
+                                if (polRef == null || !Style.PoliceOn) continue;
+                                string pl = c.Speaker.Length > 0 ? c.Speaker : "警用电台";
+                                string cs = c.Source, ct = c.Trans;
+                                try { polRef.BeginInvoke((Action)(() => polRef.ShowCaption(cs, ct, cu, pl))); } catch { }
+                                if (xpolRef != null && Style.PoliceExtra)
+                                    try { xpolRef.BeginInvoke((Action)(() => xpolRef.ShowCaption(cs, ct, cu, pl))); } catch { }
+                                shown++;
+                                continue;
+                            }
+                            string cl = (c.Speaker ?? "").Length > 0 ? c.Speaker : KindLabel(k);
+                            string s2 = c.Source, t2 = c.Trans;
+                            if (k == "npc" && lane != null && lane.Visible)
+                            {
+                                try { lane.BeginInvoke((Action)(() => lane.ShowCaption(s2, t2, cu, cl))); } catch { }
+                                shown++;
+                                continue;
+                            }
+                            // 其余（radio / 未知类型）走主字幕条；同一时刻只留最新一路
+                            try { hudRef.BeginInvoke((Action)(() => hudRef.ShowCaption(s2, t2, cu, cl))); } catch { }
+                            shown++;
+                        }
+                        if (shown > 0) return;
+                    }
                     // 多路混采时把警情那一路拎出来，单独走警情条，其余照常进主字幕条
                     Worker.ChanCap pol = null, other = null;
                     if (chans != null)
@@ -5115,6 +5302,8 @@ static class Program
             h = new Hud(fontSize, pos);
             ph = new Hud(fontSize, pos, true);
             xph = new Hud(fontSize, pos, 2);
+            // 多路同时显示：路人/电话单独一条车道（默认不开，按 ini 决定建不建）
+            if (Style.MultiLane) { var lane0 = new Hud(fontSize, pos, 3); lane0.LaneKind = "npc"; }
             mh = new MusicHud();
             if (!Style.CaptionsOn) { try { h.SetVisible(false); ph.SetVisible(false); xph.SetVisible(false); } catch { } }
             if (!Style.PoliceOn) { try { ph.SetVisible(false); } catch { }
@@ -5126,6 +5315,7 @@ static class Program
                 try { h.SetVisible(false); } catch { }
                 try { ph.SetVisible(false); } catch { }
                 try { xph.SetVisible(false); } catch { }
+                try { if (Hud.NpcLaneHud != null) Hud.NpcLaneHud.SetVisible(false); } catch { }
                 try { mh.PanelVisible = false; } catch { }
             };
             Action showHud = () =>
@@ -5133,6 +5323,7 @@ static class Program
                 try { h.SetVisible(Style.CaptionsOn); } catch { }
                 try { ph.SetVisible(Style.CaptionsOn); } catch { }
                 try { xph.SetVisible(Style.CaptionsOn && Style.PoliceOn && Style.PoliceExtra); } catch { }
+                try { if (Hud.NpcLaneHud != null) Hud.NpcLaneHud.SetVisible(Style.CaptionsOn && Style.MultiLane); } catch { }
                 try { mh.PanelVisible = Style.MusicOn; } catch { }
             };
             var settings = new SettingsForm();
@@ -5182,6 +5373,17 @@ static class Program
                     if (h != null) { h.SetVisible(Style.CaptionsOn); h.ApplyStyle(); }
                     if (ph != null) { ph.SetVisible(Style.CaptionsOn && Style.PoliceOn); ph.ApplyStyle(); }
                     if (xph != null) { xph.SetVisible(Style.CaptionsOn && Style.PoliceOn && Style.PoliceExtra); xph.ApplyStyle(); }
+                    // 多路显示中途打开：这条车道之前没建，这时候补一条
+                    if (Style.MultiLane && Hud.NpcLaneHud == null)
+                    {
+                        var laneN = new Hud(fontSize, pos, 3);
+                        laneN.LaneKind = "npc";
+                    }
+                    if (Hud.NpcLaneHud != null)
+                    {
+                        Hud.NpcLaneHud.SetVisible(Style.CaptionsOn && Style.MultiLane);
+                        Hud.NpcLaneHud.ApplyStyle();
+                    }
                     if (mh != null) mh.ApplyStyle();
                     if (!Style.AutoGame) { try { showHud(); } catch { } }   // 切到常驻时把 HUD 放出来
                     SaveIni(iniPath, ini);
@@ -5199,6 +5401,7 @@ static class Program
                         if (h != null) h.ApplyStyle();
                         if (ph != null) ph.ApplyStyle();
                         if (xph != null) xph.ApplyStyle();
+                        if (Hud.NpcLaneHud != null) Hud.NpcLaneHud.ApplyStyle();
                         if (mh != null) mh.ApplyStyle();
                     }
                     catch { }
@@ -5241,7 +5444,7 @@ static class Program
                 try { h.ShowCaption("", "跟随游戏：" + (Style.AutoGame ? "开" : "关"), Worker.NowUs() + 2500000); } catch { }
             };
             var timer = new System.Windows.Forms.Timer { Interval = 100 };
-            timer.Tick += (s, e) => { h.Tick(); if (ph != null) ph.Tick(); if (xph != null) xph.Tick(); };
+            timer.Tick += (s, e) => { h.Tick(); if (ph != null) ph.Tick(); if (xph != null) xph.Tick(); if (Hud.NpcLaneHud != null) Hud.NpcLaneHud.Tick(); };
             timer.Start();
             if (dump) Hud.DumpNext = true;
             if (musicTest)
@@ -5324,7 +5527,45 @@ static class Program
                                Worker.NowUs() + 60000000, "调度中心");
             }
 
-            bool demoMode = demo || policeTest;
+            if (laneTest)
+            {
+                // 多路车道自测：主条放电台，另一条放路人，两条同时挂屏看堆叠
+                var laneT = Hud.NpcLaneHud;
+                if (laneT == null) { laneT = new Hud(fontSize, pos, 3); laneT.LaneKind = "npc"; }
+                laneT.SetVisible(true);
+                laneT.ShowCaption("Man, this city gets weirder every day. Did you see that guy?",
+                                  "老兄，这城市一天比一天离谱。你看见那家伙了吗？",
+                                  Worker.NowUs() + 60000000, "路人");
+                laneT.ApplyStyle();
+                h.ShowCaption("Hey, what's up Vice City? This is Omar Apollo, and you're tuned in to Worldwide FM.",
+                              "嘿，罪恶城，都好吗？我是 Omar Apollo，你正在收听全球FM。",
+                              Worker.NowUs() + 60000000, "电台");
+                // 落一张车道图，再触发一次重绘把主条的 dump 也拿到
+                Hud.DumpLaneName = "npc";
+                Hud.DumpNextLane = true;
+                laneT.ShowCaption("Man, this city gets weirder every day. Did you see that guy? ",
+                                  "老兄，这城市一天比一天离谱。你看见那家伙了吗？",
+                                  Worker.NowUs() + 60000000, "路人");
+                Hud.DumpNext = true;
+                h.ShowCaption("Hey, what's up Vice City? This is Omar Apollo, and you're tuned in to Worldwide FM. ",
+                              "嘿，罪恶城，都好吗？我是 Omar Apollo，你正在收听全球FM。",
+                              Worker.NowUs() + 60000000, "电台");
+                // 警用牌匾 + 警用普通条一起挂上，验证四条同屏时车道会自动往上让
+                Style.PoliceExtra = true;
+                xph.SetVisible(true);
+                xph.ShowCaption("Suspect vehicle heading north on Bayside Avenue. All nearby units set up a roadblock.",
+                                "各单位注意，嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截。",
+                                Worker.NowUs() + 60000000, "调度中心");
+                ph.ShowCaption("Suspect vehicle heading north on Bayside Avenue. All nearby units set up a roadblock.",
+                               "各单位注意，嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截。",
+                               Worker.NowUs() + 60000000, "调度中心");
+                ph.ApplyStyle();
+                ph.ShowCaption("Suspect vehicle heading north on Bayside Avenue. All nearby units set up a roadblock!",
+                               "各单位注意，嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截！",
+                               Worker.NowUs() + 60000000, "调度中心");
+            }
+
+            bool demoMode = demo || policeTest || laneTest;
             bool seenGame = false;
             int absentSec = 0;
             long lastTryUs = 0;
@@ -5335,7 +5576,7 @@ static class Program
             {
                 if (demoMode || !Style.AutoGame)
                 {
-                    if (worker == null && !policeTest) startEngine();   // poltest 只画样例，不起引擎
+                    if (worker == null && !policeTest && !laneTest) startEngine();   // poltest 只画样例，不起引擎
                     return;
                 }
 
