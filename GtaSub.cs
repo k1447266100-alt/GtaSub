@@ -790,7 +790,9 @@ static class Style
     public static int SubAlpha = 100;         // 主字幕条（电台 / 路人车道）
     public static int PoliceAlpha = 100;      // 警用卡片（含追捕状态卡、卡片里的字幕）
     public static int PoliceExtraAlpha = 100; // 警用电台副字幕条
-    public static int MusicAlpha = 100;       // 歌词面板
+    public static int MusicAlpha = 100;       // 歌词：正在唱的那一句
+    public static int MusicPrevAlpha = 100;   // 歌词：上/下句
+    public static int MusicTitleAlpha = 100;  // 歌词：歌名 + 歌手
     public static bool AutoScale = true;      // 按屏幕分辨率自动缩放（1920×1080 = 1.0）
     public static bool CheckLibs = true;      // 启动时检查字幕库完整性（「不再提醒」会关掉它）
     // 多路同时显示：电台照旧走主字幕条，路人/电话另开一条车道贴在它上面，
@@ -2691,7 +2693,7 @@ class Hud : Form
         return 0.13f + 0.11f * ((u - 0.65f) / 0.35f);
     }
 
-    public static unsafe void AddVeil(Bitmap bmp, Rectangle band, int mode, float scale, float spanA, float spanB)
+    public static unsafe void AddVeil(Bitmap bmp, Rectangle band, int mode, float scale, float spanA, float spanB, float alpha = 1f)
     {
         int w = bmp.Width, h = bmp.Height;
         int x0 = Math.Max(0, band.Left), y0 = Math.Max(0, band.Top);
@@ -2725,6 +2727,7 @@ class Hud : Form
                     if (cutRight && w - 1 - x < cut) a *= (w - 1 - x) / cut;
                     if (cutLeft && x < cut) a *= x / cut;
                     a *= 255f;
+                    a *= alpha;
                     if (a <= 0.5f) continue;
                     p[i] = 0; p[i + 1] = 0; p[i + 2] = 0;
                     p[i + 3] = (byte)a;
@@ -2870,6 +2873,8 @@ class Hud : Form
                         int aa = mf;
                         if (mo > mf) aa = mf + (mo - mf) / 3;
                         if (aa > 255) aa = 255;
+                        aa = aa * c.A / 255;      // 行不透明度：歌词可以本句/上下句/歌名分开淡
+                        if (aa <= 0) { pd[i] = pd[i + 1] = pd[i + 2] = pd[i + 3] = 0; continue; }
                         pd[i] = (byte)(c.B * aa / 255); pd[i + 1] = (byte)(c.G * aa / 255); pd[i + 2] = (byte)(c.R * aa / 255);
                         pd[i + 3] = (byte)aa;
                     }
@@ -2914,6 +2919,8 @@ class Hud : Form
                         int aa = mf;
                         if (mo > mf) aa = mf + (mo - mf) / 3;
                         if (aa > 255) aa = 255;
+                        aa = aa * c.A / 255;      // 行不透明度：歌词可以本句/上下句/歌名分开淡
+                        if (aa <= 0) { pd[i] = pd[i + 1] = pd[i + 2] = pd[i + 3] = 0; continue; }
                         pd[i] = (byte)(c.B * aa / 255); pd[i + 1] = (byte)(c.G * aa / 255); pd[i + 2] = (byte)(c.R * aa / 255);
                         pd[i + 3] = (byte)aa;
                     }
@@ -3182,7 +3189,7 @@ class MusicHud : Form
     {
         if (!IsHandleCreated) return;
         scale = Style.K();   // 分辨率/缩放变了（或换了显示器）这里会跟着重算
-        AlphaPct = Style.ClampAlpha(Style.MusicAlpha);
+        AlphaPct = 100;   // 歌词按「本句/上下句/歌名」分别上透明度，整窗不再统一压暗
         float size = Math.Max(8, Style.MusicSize) * scale;
         var scr = Screen.PrimaryScreen.Bounds;
         float hTitle = size * 0.75f * 1.6f;
@@ -3344,7 +3351,8 @@ class MusicHud : Form
                 float sa = (leftSide ? 0f : scrW * (1450.8f / 1920f)) - Left;
                 float sb = (leftSide ? scrW * (469.2f / 1920f) : scrW) - Left;
                 Hud.AddVeil(outbmp, new Rectangle(0, vy0, w, vy1 - vy0),
-                            leftSide ? 2 : 1, scale, sa, sb);
+                            leftSide ? 2 : 1, scale, sa, sb,
+                            Math.Max(Style.MusicAlpha, Math.Max(Style.MusicPrevAlpha, Style.MusicTitleAlpha)) / 100f);
             }
             if (DumpNext)
             {
@@ -3362,15 +3370,22 @@ class MusicHud : Form
         return c.Translation.Length > 0 ? c.Translation : c.Original;
     }
 
+    // 颜色乘上不透明度：合成时按 color.A 折算，所以这里只改 alpha 不改色相
+    static Color Tint(Color c, int pct)
+    {
+        int a = Style.ClampAlpha(pct) * 255 / 100;
+        return Color.FromArgb(a, c.R, c.G, c.B);
+    }
+
     void Draw(Graphics g, Graphics go, List<RectangleF> rects, List<Color> cols, int w, int h, bool softPass)
     {
         // 参数照原生 ui/RadioLyricsOverlay.qml：右对齐、同字号、靠字号比例和明暗分层
         float size = Math.Max(8, Style.MusicSize) * scale;
-        Color main = Style.MusicColor;                              // 本行歌词（单独设置）
-        Color titleC = Style.MusicTitleColor;                       // 歌名/歌手（单独设置）
-        Color artistC = Style.Blend(Style.MusicTitleColor, Color.Black, 0.22f);
-        Color neighbor = Style.MusicPrevColor;                      // 上/下句（单独设置）
-        Color enC = Style.Blend(main, Color.Black, 0.10f);           // 英文原句跟在 0.90
+        Color main = Tint(Style.MusicColor, Style.MusicAlpha);                              // 本行歌词（单独设置）
+        Color titleC = Tint(Style.MusicTitleColor, Style.MusicTitleAlpha);                  // 歌名/歌手（单独设置）
+        Color artistC = Tint(Style.Blend(Style.MusicTitleColor, Color.Black, 0.22f), Style.MusicTitleAlpha);
+        Color neighbor = Tint(Style.MusicPrevColor, Style.MusicPrevAlpha);                  // 上/下句（单独设置）
+        Color enC = Tint(Style.Blend(main, Color.Black, 0.10f), Style.MusicAlpha);           // 英文原句跟在 0.90
         float pad = padRight;
         float rowW = w - pad;                 // 文字右对齐，左边不额外缩进
         float right = w - pad;
@@ -3741,8 +3756,8 @@ class SettingsForm : Form
     NumericUpDown policeSize;
     CheckBox polSideL, polSideR; string polSideVal = "left";
     TrackBar subShiftX, subShiftY, polShiftX, polShiftY;
-    TrackBar subAlphaBar, polAlphaBar, musAlphaBar;
-    Label subAlphaVal, polAlphaVal, musAlphaVal;
+    TrackBar subAlphaBar, polAlphaBar, musAlphaBar, musPrevAlphaBar, musTitleAlphaBar;
+    Label subAlphaVal, polAlphaVal, musAlphaVal, musPrevAlphaVal, musTitleAlphaVal;
     GroupBox gsBox, gmBox, gpBox, gbBox;
     Panel subShiftPanel, polShiftPanel, musPosPanel;
     Button subPosBtn, polPosBtn, musPosBtn, resetBtn, closeBtn, moreBtn;
@@ -3920,7 +3935,7 @@ class SettingsForm : Form
         musPosBtn.Click += (s2, e) => { musPosOpen = !musPosOpen; if (musPosOpen) { subPosOpen = false; polPosOpen = false; Hud.PreviewAdjust(false, false); } LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); Hud.PreviewMusic(musPosOpen); };
         gm.Controls.Add(musPosBtn);
 
-        musPosPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 114, Visible = false };
+        musPosPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 182, Visible = false };
         // 宽度：滑块左边窄、右边宽，数值实时跟在右边
         musPosPanel.Controls.Add(Lbl("宽度", 18, 12, 52));
         musWidthBar = new TrackBar
@@ -3945,8 +3960,8 @@ class SettingsForm : Form
         musTopVal = new Label { Left = 484, Top = 46, Width = 76, Text = TopWord(Style.MusicTop), AutoSize = false };
         musPosPanel.Controls.Add(musTopVal);
 
-        // 不透明度：整个歌词面板（含歌名、上下句）一起淡
-        musPosPanel.Controls.Add(Lbl("透明", 18, 80, 52));
+        // 不透明度分三层：正在唱的那句、上/下句、歌名+歌手，各一条
+        musPosPanel.Controls.Add(Lbl("本句", 18, 80, 52));
         musAlphaBar = new TrackBar
         {
             Left = 76, Top = 76, Width = 400, Height = 32,
@@ -3957,6 +3972,30 @@ class SettingsForm : Form
         musPosPanel.Controls.Add(musAlphaBar);
         musAlphaVal = new Label { Left = 484, Top = 80, Width = 76, Text = Style.ClampAlpha(Style.MusicAlpha) + "%", AutoSize = false };
         musPosPanel.Controls.Add(musAlphaVal);
+
+        musPosPanel.Controls.Add(Lbl("上下句", 18, 114, 52));
+        musPrevAlphaBar = new TrackBar
+        {
+            Left = 76, Top = 110, Width = 400, Height = 32,
+            Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.MusicPrevAlpha)
+        };
+        musPrevAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
+        musPosPanel.Controls.Add(musPrevAlphaBar);
+        musPrevAlphaVal = new Label { Left = 484, Top = 114, Width = 76, Text = Style.ClampAlpha(Style.MusicPrevAlpha) + "%", AutoSize = false };
+        musPosPanel.Controls.Add(musPrevAlphaVal);
+
+        musPosPanel.Controls.Add(Lbl("歌名", 18, 148, 52));
+        musTitleAlphaBar = new TrackBar
+        {
+            Left = 76, Top = 144, Width = 400, Height = 32,
+            Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.MusicTitleAlpha)
+        };
+        musTitleAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
+        musPosPanel.Controls.Add(musTitleAlphaBar);
+        musTitleAlphaVal = new Label { Left = 484, Top = 148, Width = 76, Text = Style.ClampAlpha(Style.MusicTitleAlpha) + "%", AutoSize = false };
+        musPosPanel.Controls.Add(musTitleAlphaVal);
         gm.Controls.Add(musPosPanel);
         var tipBar = new ToolTip();
         tipBar.SetToolTip(musWidthBar, "面板占屏幕宽度的百分比：往右拖＝更宽");
@@ -4654,7 +4693,7 @@ class SettingsForm : Form
         subPosBtn.Text = subPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         polPosBtn.Text = polPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         musPosBtn.Text = musPosOpen ? "位置微调 ▴" : "位置微调 ▾";
-        int gsH = subPosOpen ? 270 : 170, gmH = musPosOpen ? 234 : 136, gpH = polPosOpen ? 284 : 186, gbH = 92;
+        int gsH = subPosOpen ? 270 : 170, gmH = musPosOpen ? 302 : 136, gpH = polPosOpen ? 284 : 186, gbH = 92;
         gsBox.Height = (int)(gsH * k);
         gmBox.Top = (int)((12 + gsH + 8) * k);
         gmBox.Height = (int)(gmH * k);
@@ -4911,8 +4950,11 @@ class SettingsForm : Form
         musWidthBar.Value = 23; musTopBar.Value = 48;
         musWidthVal.Text = "23% 屏宽"; musTopVal.Text = TopWord(48);
         Style.SubAlpha = 100; Style.PoliceAlpha = 100; Style.MusicAlpha = 100; Style.PoliceExtraAlpha = 100;
+        Style.MusicPrevAlpha = 100; Style.MusicTitleAlpha = 100;
         subAlphaBar.Value = 100; polAlphaBar.Value = 100; musAlphaBar.Value = 100;
+        musPrevAlphaBar.Value = 100; musTitleAlphaBar.Value = 100;
         subAlphaVal.Text = "100%"; polAlphaVal.Text = "100%"; musAlphaVal.Text = "100%";
+        musPrevAlphaVal.Text = "100%"; musTitleAlphaVal.Text = "100%";
         SyncColorButtons();
         loading = false;
         Style.Raise();
@@ -4960,9 +5002,13 @@ class SettingsForm : Form
             Style.SubAlpha = Style.ClampAlpha(subAlphaBar.Value);
             Style.PoliceAlpha = Style.ClampAlpha(polAlphaBar.Value);
             Style.MusicAlpha = Style.ClampAlpha(musAlphaBar.Value);
+            Style.MusicPrevAlpha = Style.ClampAlpha(musPrevAlphaBar.Value);
+            Style.MusicTitleAlpha = Style.ClampAlpha(musTitleAlphaBar.Value);
             if (subAlphaVal != null) subAlphaVal.Text = Style.SubAlpha + "%";
             if (polAlphaVal != null) polAlphaVal.Text = Style.PoliceAlpha + "%";
             if (musAlphaVal != null) musAlphaVal.Text = Style.MusicAlpha + "%";
+            if (musPrevAlphaVal != null) musPrevAlphaVal.Text = Style.MusicPrevAlpha + "%";
+            if (musTitleAlphaVal != null) musTitleAlphaVal.Text = Style.MusicTitleAlpha + "%";
             if (runStartup.Checked != IsStartupEnabled()) SetStartup(runStartup.Checked);
             Style.Raise();
             Hud.RefreshPreview();   // 改动可能把预览窗口藏了，还开着就贴回去
@@ -4994,7 +5040,7 @@ class SettingsForm : Form
 
 static class Program
 {
-    public const string Ver = "1.5.2";   // 版本号：发出去之后更新只换 exe，这里能看出对方跑的是哪版
+    public const string Ver = "1.5.3";   // 版本号：发出去之后更新只换 exe，这里能看出对方跑的是哪版
 
     static string Get(Dictionary<string, string> ini, string k, string dflt)
     {
@@ -5218,6 +5264,8 @@ static class Program
         ini["police_alpha"] = Style.PoliceAlpha.ToString(CultureInfo.InvariantCulture);
         ini["police_extra_alpha"] = Style.PoliceExtraAlpha.ToString(CultureInfo.InvariantCulture);
         ini["music_alpha"] = Style.MusicAlpha.ToString(CultureInfo.InvariantCulture);
+        ini["music_prev_alpha"] = Style.MusicPrevAlpha.ToString(CultureInfo.InvariantCulture);
+        ini["music_title_alpha"] = Style.MusicTitleAlpha.ToString(CultureInfo.InvariantCulture);
         
         ini["police_extra_size"] = Style.PoliceExtraSize.ToString(CultureInfo.InvariantCulture);
         ini["police_extra_color"] = Style.ToHex(Style.PoliceExtraColor);
@@ -5412,6 +5460,8 @@ static class Program
         Style.PoliceAlpha = Style.ClampAlpha(int.Parse(Get(ini, "police_alpha", "100"), CultureInfo.InvariantCulture));
         Style.PoliceExtraAlpha = Style.ClampAlpha(int.Parse(Get(ini, "police_extra_alpha", "100"), CultureInfo.InvariantCulture));
         Style.MusicAlpha = Style.ClampAlpha(int.Parse(Get(ini, "music_alpha", "100"), CultureInfo.InvariantCulture));
+        Style.MusicPrevAlpha = Style.ClampAlpha(int.Parse(Get(ini, "music_prev_alpha", "100"), CultureInfo.InvariantCulture));
+        Style.MusicTitleAlpha = Style.ClampAlpha(int.Parse(Get(ini, "music_title_alpha", "100"), CultureInfo.InvariantCulture));
         
         try { Style.PoliceExtraSize = int.Parse(Get(ini, "police_extra_size", "30"), CultureInfo.InvariantCulture); } catch { Style.PoliceExtraSize = 30; }
         Style.PoliceExtraColor = Style.Parse(Get(ini, "police_extra_color", "#FAFAFA"), Color.FromArgb(250, 250, 250));
