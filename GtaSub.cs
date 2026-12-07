@@ -786,6 +786,11 @@ static class Style
     public static string PoliceExtraSide = "center";  // center / left / right
     public static int PoliceExtraShiftX = 0;  // 水平微调（占屏宽百分比）
     public static int PoliceExtraShiftY = 0;  // 上下微调（占屏高百分比）
+    // 四条字幕各自的不透明度（%，100 = 不透明，0 = 全透明看不见）
+    public static int SubAlpha = 100;         // 主字幕条（电台 / 路人车道）
+    public static int PoliceAlpha = 100;      // 警用卡片（含追捕状态卡、卡片里的字幕）
+    public static int PoliceExtraAlpha = 100; // 警用电台副字幕条
+    public static int MusicAlpha = 100;       // 歌词面板
     public static bool AutoScale = true;      // 按屏幕分辨率自动缩放（1920×1080 = 1.0）
     public static bool CheckLibs = true;      // 启动时检查字幕库完整性（「不再提醒」会关掉它）
     // 多路同时显示：电台照旧走主字幕条，路人/电话另开一条车道贴在它上面，
@@ -873,6 +878,14 @@ static class Style
     public static string ToHex(Color c)
     {
         return "#" + c.R.ToString("X2") + c.G.ToString("X2") + c.B.ToString("X2");
+    }
+
+    // 不透明度统一夹到 0~100，写坏的 ini 也不会让字幕彻底消失得莫名其妙
+    public static int ClampAlpha(int v)
+    {
+        if (v < 0) return 0;
+        if (v > 100) return 100;
+        return v;
     }
 }
 
@@ -990,6 +1003,7 @@ class Hud : Form
     long lastHiddenUs;
     long lastChangeUs;            // 上一次真正换句的时刻，用来识别"缩水片段"
     bool visibleOn = true;
+    public int AlphaPct = 100;        // 这条字幕的整体不透明度（%），由 Style 按类型下发
     public static Hud Current;
     public static Hud PoliceHud;      // 警情独立的第二条字幕条（牌匾 + 状态卡）
     public static Hud PoliceExtraHud; // 警用「普通字幕条」那条（第三条，可选）
@@ -1153,6 +1167,8 @@ class Hud : Form
     public void ApplyStyle()
     {
         scale = Style.K();   // 分辨率/缩放变了（或换了显示器）这里会跟着重算
+        AlphaPct = Style.ClampAlpha(PoliceMode == 1 ? Style.PoliceAlpha
+            : (PoliceMode == 2 ? Style.PoliceExtraAlpha : Style.SubAlpha));
         // 普通车道自己做排版（尺寸随文字走，位置跟着主字幕条堆），不走主条这套固定几何
         if (PoliceMode == 3) { Render(); return; }
         fontSize = (int)(Math.Max(8, Style.SubSize) * scale);
@@ -2963,7 +2979,7 @@ class Hud : Form
             var size = new Win32.SIZE(w, h);
             var src = new Win32.POINT(0, 0);
             var dst = new Win32.POINT(Left, Top);
-            var blend = new Win32.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+            var blend = new Win32.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = (byte)(255 * Style.ClampAlpha(AlphaPct) / 100), AlphaFormat = 1 };
             bool ok = Win32.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
             if (!ok) Log("UpdateLayeredWindow failed err=" + Marshal.GetLastWin32Error());
         }
@@ -3030,6 +3046,7 @@ class MusicHud : Form
     float ExtraH { get { return zhExtra * ExtraRowHeight + enExtra * EnRowHeight; } }
     public static bool DumpNext;
     public static MusicHud Current;   // 唯一的歌词面板，调位置时要能直接喂样例
+    public int AlphaPct = 100;        // 歌词面板整体不透明度（%）
     public static bool SongActive;   // 正在放带歌词的歌
 
     // 当前这首歌里出现过的所有歌词行（标题/歌手/原词/译文），用来把混进字幕条的歌词挡掉
@@ -3165,6 +3182,7 @@ class MusicHud : Form
     {
         if (!IsHandleCreated) return;
         scale = Style.K();   // 分辨率/缩放变了（或换了显示器）这里会跟着重算
+        AlphaPct = Style.ClampAlpha(Style.MusicAlpha);
         float size = Math.Max(8, Style.MusicSize) * scale;
         var scr = Screen.PrimaryScreen.Bounds;
         float hTitle = size * 0.75f * 1.6f;
@@ -3693,7 +3711,7 @@ class MusicHud : Form
             var size = new Win32.SIZE(w, h);
             var src = new Win32.POINT(0, 0);
             var dst = new Win32.POINT(Left, Top);
-            var blend = new Win32.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+            var blend = new Win32.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = (byte)(255 * Style.ClampAlpha(AlphaPct) / 100), AlphaFormat = 1 };
             Win32.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
         }
         finally
@@ -3723,6 +3741,8 @@ class SettingsForm : Form
     NumericUpDown policeSize;
     CheckBox polSideL, polSideR; string polSideVal = "left";
     TrackBar subShiftX, subShiftY, polShiftX, polShiftY;
+    TrackBar subAlphaBar, polAlphaBar, musAlphaBar;
+    Label subAlphaVal, polAlphaVal, musAlphaVal;
     GroupBox gsBox, gmBox, gpBox, gbBox;
     Panel subShiftPanel, polShiftPanel, musPosPanel;
     Button subPosBtn, polPosBtn, musPosBtn, resetBtn, closeBtn, moreBtn;
@@ -3817,7 +3837,7 @@ class SettingsForm : Form
         multiLane.Click += (s2, e) => Apply();
         gs.Controls.Add(multiLane);
 
-        subShiftPanel = new Panel { Left = 0, Top = 156, Width = 566, Height = 80, Visible = false };
+        subShiftPanel = new Panel { Left = 0, Top = 156, Width = 566, Height = 114, Visible = false };
         subShiftPanel.Controls.Add(Lbl("左右", 18, 12, 52));
         subShiftX = new TrackBar
         {
@@ -3839,6 +3859,19 @@ class SettingsForm : Form
         subShiftPanel.Controls.Add(subShiftY);
         subShiftYVal = new Label { Left = 484, Top = 46, Width = 96, Text = ShiftWordY(Style.SubShiftY), AutoSize = false };
         subShiftPanel.Controls.Add(subShiftYVal);
+
+        // 不透明度：整条主字幕（电台/路人车道）一起淡，往左拖＝更透
+        subShiftPanel.Controls.Add(Lbl("透明", 18, 80, 52));
+        subAlphaBar = new TrackBar
+        {
+            Left = 76, Top = 76, Width = 400, Height = 32,
+            Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.SubAlpha)
+        };
+        subAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
+        subShiftPanel.Controls.Add(subAlphaBar);
+        subAlphaVal = new Label { Left = 484, Top = 80, Width = 96, Text = Style.ClampAlpha(Style.SubAlpha) + "%", AutoSize = false };
+        subShiftPanel.Controls.Add(subAlphaVal);
         gs.Controls.Add(subShiftPanel);
         Controls.Add(gs);
 
@@ -3887,7 +3920,7 @@ class SettingsForm : Form
         musPosBtn.Click += (s2, e) => { musPosOpen = !musPosOpen; if (musPosOpen) { subPosOpen = false; polPosOpen = false; Hud.PreviewAdjust(false, false); } LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); Hud.PreviewMusic(musPosOpen); };
         gm.Controls.Add(musPosBtn);
 
-        musPosPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 80, Visible = false };
+        musPosPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 114, Visible = false };
         // 宽度：滑块左边窄、右边宽，数值实时跟在右边
         musPosPanel.Controls.Add(Lbl("宽度", 18, 12, 52));
         musWidthBar = new TrackBar
@@ -3911,6 +3944,19 @@ class SettingsForm : Form
         musPosPanel.Controls.Add(musTopBar);
         musTopVal = new Label { Left = 484, Top = 46, Width = 76, Text = TopWord(Style.MusicTop), AutoSize = false };
         musPosPanel.Controls.Add(musTopVal);
+
+        // 不透明度：整个歌词面板（含歌名、上下句）一起淡
+        musPosPanel.Controls.Add(Lbl("透明", 18, 80, 52));
+        musAlphaBar = new TrackBar
+        {
+            Left = 76, Top = 76, Width = 400, Height = 32,
+            Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.MusicAlpha)
+        };
+        musAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
+        musPosPanel.Controls.Add(musAlphaBar);
+        musAlphaVal = new Label { Left = 484, Top = 80, Width = 76, Text = Style.ClampAlpha(Style.MusicAlpha) + "%", AutoSize = false };
+        musPosPanel.Controls.Add(musAlphaVal);
         gm.Controls.Add(musPosPanel);
         var tipBar = new ToolTip();
         tipBar.SetToolTip(musWidthBar, "面板占屏幕宽度的百分比：往右拖＝更宽");
@@ -3958,7 +4004,7 @@ class SettingsForm : Form
         polPosBtn.Click += (s2, e) => { polPosOpen = !polPosOpen; if (polPosOpen) { subPosOpen = false; musPosOpen = false; Hud.PreviewMusic(false); } LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
         gp.Controls.Add(polPosBtn);
 
-        polShiftPanel = new Panel { Left = 0, Top = 166, Width = 566, Height = 80, Visible = false };
+        polShiftPanel = new Panel { Left = 0, Top = 166, Width = 566, Height = 114, Visible = false };
         polShiftPanel.Controls.Add(Lbl("左右", 18, 12, 52));
         polShiftX = new TrackBar
         {
@@ -3980,6 +4026,19 @@ class SettingsForm : Form
         polShiftPanel.Controls.Add(polShiftY);
         polShiftYVal = new Label { Left = 484, Top = 46, Width = 96, Text = ShiftWordY(Style.PoliceShiftY), AutoSize = false };
         polShiftPanel.Controls.Add(polShiftYVal);
+
+        // 不透明度：整块警用卡片（含追捕状态卡和卡片里的字幕）一起淡
+        polShiftPanel.Controls.Add(Lbl("透明", 18, 80, 52));
+        polAlphaBar = new TrackBar
+        {
+            Left = 76, Top = 76, Width = 400, Height = 32,
+            Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.PoliceAlpha)
+        };
+        polAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
+        polShiftPanel.Controls.Add(polAlphaBar);
+        polAlphaVal = new Label { Left = 484, Top = 80, Width = 96, Text = Style.ClampAlpha(Style.PoliceAlpha) + "%", AutoSize = false };
+        polShiftPanel.Controls.Add(polAlphaVal);
         gp.Controls.Add(polShiftPanel);
         var tipPolice = new ToolTip();
         tipPolice.SetToolTip(policeSize, "警情板的中文字号（逻辑像素，原生是 16）");
@@ -4390,6 +4449,7 @@ class SettingsForm : Form
         string sideVal = Style.PoliceExtraSide == "right" ? "right" : (Style.PoliceExtraSide == "left" ? "left" : "center");
         int sxVal = Math.Max(-100, Math.Min(100, Style.PoliceExtraShiftX));
         int syVal = Math.Max(-100, Math.Min(100, Style.PoliceExtraShiftY));
+        int alphaVal = Style.ClampAlpha(Style.PoliceExtraAlpha);
 
         using (var f = new Form())
         {
@@ -4416,8 +4476,15 @@ class SettingsForm : Form
             sideR2.Click += (a, b) => { sideVal = "right"; sideL2.Checked = false; sideC2.Checked = false; sideR2.Checked = true; };
             f.Controls.Add(sideL2); f.Controls.Add(sideC2); f.Controls.Add(sideR2);
 
-            var prev = new Panel { Left = 18, Top = 216, Width = 484, Height = 124, BackColor = Color.FromArgb(18, 18, 18) };
+            var prev = new Panel { Left = 18, Top = 244, Width = 484, Height = 124, BackColor = Color.FromArgb(18, 18, 18) };
             f.Controls.Add(prev);
+
+            // 不透明度：这条副字幕条单独淡，不影响警用卡片
+            f.Controls.Add(Lbl("透明", 18, 208, 52));
+            var barA = new TrackBar { Left = 76, Top = 204, Width = 300, Height = 32, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = alphaVal };
+            var valA = new Label { Left = 386, Top = 208, Width = 112, AutoSize = false, Text = alphaVal + "%" };
+            barA.ValueChanged += (a, b) => { alphaVal = Style.ClampAlpha(barA.Value); valA.Text = alphaVal + "%"; };
+            f.Controls.Add(barA); f.Controls.Add(valA);
 
             f.Controls.Add(Lbl("左右", 18, 128, 52));
             var barX = new TrackBar { Left = 76, Top = 124, Width = 300, Height = 32, Minimum = -100, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = sxVal };
@@ -4483,16 +4550,17 @@ class SettingsForm : Form
                 }
             };
 
-            var okBtn = new Button { Text = "确定", Left = 386, Top = 352, Width = 116, Height = 30 };
-            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 352, Width = 116, Height = 30 };
-            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 352, Width = 120, Height = 30 };
+            var okBtn = new Button { Text = "确定", Left = 386, Top = 386, Width = 116, Height = 30 };
+            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 386, Width = 116, Height = 30 };
+            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 386, Width = 120, Height = 30 };
             resetBtn2.Click += (a, b) =>
             {
                 sizeVal = 27; colVal = Color.FromArgb(250, 250, 250);
                 sideVal = "center"; sxVal = 0; syVal = 0;
+                alphaVal = 100;
                 sizeBox.Value = 27; SetSwatch(colBtn, colVal);
                 sideL2.Checked = false; sideC2.Checked = true; sideR2.Checked = false;
-                barX.Value = 0; barY.Value = 0;
+                barX.Value = 0; barY.Value = 0; barA.Value = 100; valA.Text = "100%";
                 valX.Text = ShiftWordX(0); valY.Text = ShiftWordY(0);
                 prev.Invalidate();
             };
@@ -4502,13 +4570,14 @@ class SettingsForm : Form
             f.AcceptButton = okBtn;
             f.CancelButton = cancelBtn;
             ScaleAll(f, s);
-            f.ClientSize = new Size((int)(520 * s), (int)(396 * s));
+            f.ClientSize = new Size((int)(520 * s), (int)(430 * s));
 
             // 屏上实时预览：改字号/颜色/位置立刻反映到真的那条字幕上，取消就退回原值
             int oSize = Style.PoliceExtraSize;
             System.Drawing.Color oCol = Style.PoliceExtraColor;
             string oSide = Style.PoliceExtraSide;
             int oSX = Style.PoliceExtraShiftX, oSY = Style.PoliceExtraShiftY;
+            int oAlpha = Style.PoliceExtraAlpha;
             var xh = Hud.PoliceExtraHud;
             Action live = () =>
             {
@@ -4517,10 +4586,12 @@ class SettingsForm : Form
                 Style.PoliceExtraSide = sideVal;
                 Style.PoliceExtraShiftX = sxVal;
                 Style.PoliceExtraShiftY = syVal;
+                Style.PoliceExtraAlpha = alphaVal;
                 try { if (xh != null) xh.ApplyStyle(); } catch { }
             };
             barX.ValueChanged += (a, b) => live();
             barY.ValueChanged += (a, b) => live();
+            barA.ValueChanged += (a, b) => live();
             sizeBox.ValueChanged += (a, b) => live();
             sideL2.Click += (a, b) => live();
             sideC2.Click += (a, b) => live();
@@ -4535,6 +4606,7 @@ class SettingsForm : Form
             {
                 Style.PoliceExtraSize = oSize; Style.PoliceExtraColor = oCol;
                 Style.PoliceExtraSide = oSide; Style.PoliceExtraShiftX = oSX; Style.PoliceExtraShiftY = oSY;
+                Style.PoliceExtraAlpha = oAlpha;
                 try { if (xh != null) xh.ApplyStyle(); } catch { }
                 return;
             }
@@ -4545,6 +4617,7 @@ class SettingsForm : Form
         Style.PoliceExtraSide = sideVal;
         Style.PoliceExtraShiftX = sxVal;
         Style.PoliceExtraShiftY = syVal;
+        Style.PoliceExtraAlpha = alphaVal;
         // 点了确定就是要看这条：顺手把开关打开
         loading = true;
         policeExtra.Checked = true;
@@ -4581,7 +4654,7 @@ class SettingsForm : Form
         subPosBtn.Text = subPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         polPosBtn.Text = polPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         musPosBtn.Text = musPosOpen ? "位置微调 ▴" : "位置微调 ▾";
-        int gsH = subPosOpen ? 236 : 170, gmH = musPosOpen ? 200 : 136, gpH = polPosOpen ? 250 : 186, gbH = 92;
+        int gsH = subPosOpen ? 270 : 170, gmH = musPosOpen ? 234 : 136, gpH = polPosOpen ? 284 : 186, gbH = 92;
         gsBox.Height = (int)(gsH * k);
         gmBox.Top = (int)((12 + gsH + 8) * k);
         gmBox.Height = (int)(gmH * k);
@@ -4837,6 +4910,9 @@ class SettingsForm : Form
         musOn.Checked = true; musEn.Checked = true; musSize.Value = 37; musSideVal = "right"; musSideR.Checked = true; musSideL.Checked = false;
         musWidthBar.Value = 23; musTopBar.Value = 48;
         musWidthVal.Text = "23% 屏宽"; musTopVal.Text = TopWord(48);
+        Style.SubAlpha = 100; Style.PoliceAlpha = 100; Style.MusicAlpha = 100; Style.PoliceExtraAlpha = 100;
+        subAlphaBar.Value = 100; polAlphaBar.Value = 100; musAlphaBar.Value = 100;
+        subAlphaVal.Text = "100%"; polAlphaVal.Text = "100%"; musAlphaVal.Text = "100%";
         SyncColorButtons();
         loading = false;
         Style.Raise();
@@ -4881,6 +4957,12 @@ class SettingsForm : Form
             Style.SubShiftY = subShiftY.Value;
             Style.PoliceShiftX = polShiftX.Value;
             Style.PoliceShiftY = polShiftY.Value;
+            Style.SubAlpha = Style.ClampAlpha(subAlphaBar.Value);
+            Style.PoliceAlpha = Style.ClampAlpha(polAlphaBar.Value);
+            Style.MusicAlpha = Style.ClampAlpha(musAlphaBar.Value);
+            if (subAlphaVal != null) subAlphaVal.Text = Style.SubAlpha + "%";
+            if (polAlphaVal != null) polAlphaVal.Text = Style.PoliceAlpha + "%";
+            if (musAlphaVal != null) musAlphaVal.Text = Style.MusicAlpha + "%";
             if (runStartup.Checked != IsStartupEnabled()) SetStartup(runStartup.Checked);
             Style.Raise();
             Hud.RefreshPreview();   // 改动可能把预览窗口藏了，还开着就贴回去
@@ -5132,6 +5214,10 @@ static class Program
         ini["police_cap"] = Style.PoliceCapOn ? "on" : "off";
         ini["police_extra"] = Style.PoliceExtra ? "on" : "off";
         ini["multi_lane"] = Style.MultiLane ? "on" : "off";
+        ini["sub_alpha"] = Style.SubAlpha.ToString(CultureInfo.InvariantCulture);
+        ini["police_alpha"] = Style.PoliceAlpha.ToString(CultureInfo.InvariantCulture);
+        ini["police_extra_alpha"] = Style.PoliceExtraAlpha.ToString(CultureInfo.InvariantCulture);
+        ini["music_alpha"] = Style.MusicAlpha.ToString(CultureInfo.InvariantCulture);
         
         ini["police_extra_size"] = Style.PoliceExtraSize.ToString(CultureInfo.InvariantCulture);
         ini["police_extra_color"] = Style.ToHex(Style.PoliceExtraColor);
@@ -5322,6 +5408,10 @@ static class Program
         Style.PoliceCapOn = Get(ini, "police_cap", "on") == "on";
         Style.PoliceExtra = Get(ini, "police_extra", "off") == "on";
         Style.MultiLane = Get(ini, "multi_lane", "off") == "on";
+        Style.SubAlpha = Style.ClampAlpha(int.Parse(Get(ini, "sub_alpha", "100"), CultureInfo.InvariantCulture));
+        Style.PoliceAlpha = Style.ClampAlpha(int.Parse(Get(ini, "police_alpha", "100"), CultureInfo.InvariantCulture));
+        Style.PoliceExtraAlpha = Style.ClampAlpha(int.Parse(Get(ini, "police_extra_alpha", "100"), CultureInfo.InvariantCulture));
+        Style.MusicAlpha = Style.ClampAlpha(int.Parse(Get(ini, "music_alpha", "100"), CultureInfo.InvariantCulture));
         
         try { Style.PoliceExtraSize = int.Parse(Get(ini, "police_extra_size", "30"), CultureInfo.InvariantCulture); } catch { Style.PoliceExtraSize = 30; }
         Style.PoliceExtraColor = Style.Parse(Get(ini, "police_extra_color", "#FAFAFA"), Color.FromArgb(250, 250, 250));
