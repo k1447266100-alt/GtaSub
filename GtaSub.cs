@@ -1181,11 +1181,11 @@ class Hud : Form
         Width = Math.Min((int)(scr.Width * 0.82), (int)(1600 * scale));
         Height = (int)(fontSize * 3.2f) + (int)(40 * scale);
         int dxSub = (int)Math.Round(scr.Width * Style.SubShiftX / 100f);
-        int dySub = (int)Math.Round(scr.Height * Style.SubShiftY / 100f);
         Left = (scr.Width - Width) / 2 + dxSub;
         if (Style.SubSide == "left") Left = dxSub;
         else if (Style.SubSide == "right") Left = scr.Width - Width + dxSub;
-        Top = (Style.SubPos == "top" ? (int)(60 * scale) : scr.Height - Height - (int)(140 * scale)) + dySub;
+        int subBase = (Style.SubPos == "top" ? (int)(60 * scale) : scr.Height - Height - (int)(140 * scale));
+        Top = ShiftedTop(subBase, Height, scr.Height, Style.SubShiftY);
         Left = Math.Max(-Width / 2, Math.Min(scr.Width - Width / 2, Left));
         Top = Math.Max(0, Math.Min(scr.Height - Height, Top));
         if (PoliceMode == 1)
@@ -1478,9 +1478,8 @@ class Hud : Form
                 if (fh < 1) fh = 1;
                 float sidePad = 32 * unit;
                 int dxPol = (int)Math.Round(scr.Width * Style.PoliceShiftX / 100f);
-                int dyPol = (int)Math.Round(scr.Height * Style.PoliceShiftY / 100f);
                 Left = (Style.PolicePos == "right" ? (int)Math.Round(scr.Width - fw - sidePad) : (int)Math.Round(sidePad)) + dxPol;
-                Top = (int)Math.Round(scr.Height * 0.76f - fh) + dyPol;
+                Top = ShiftedTop((int)Math.Round(scr.Height * 0.76f - fh), fh, scr.Height, Style.PoliceShiftY);
                 if (Left < 0) Left = 0;
                 if (Left > scr.Width - fw) Left = Math.Max(0, scr.Width - fw);
                 if (Top < 0) Top = 0;
@@ -1528,19 +1527,37 @@ class Hud : Form
     }
 
     // 额外那条普通字幕条的定位：有牌匾就贴到牌匾上方，没有就落在 76% 屏高那条带
+    // 上下微调的统一落位：-100..100 正好把「基线→屏幕上沿」「基线→屏幕下沿」两段走满。
+    // 以前是「屏高 × 百分比」直接加，卡片贴到边之后滑块还在动、位置不动（死区），
+    // 换句话说拖过死区才动一下，看着像大幅跳跃。这里改成按可用行程比例分配，全程线性。
+    public static int ShiftedTop(int baseTop, int h, int scrH, int shiftPct)
+    {
+        if (scrH < h) scrH = h;
+        if (baseTop < 0) baseTop = 0;
+        int maxTop = scrH - h;
+        if (baseTop > maxTop) baseTop = maxTop;
+        int up = baseTop;              // 还能往上走多少像素
+        int down = maxTop - baseTop;   // 还能往下走多少像素
+        int top;
+        if (shiftPct < 0) top = baseTop - (int)Math.Round(up * (-shiftPct) / 100.0);
+        else top = baseTop + (int)Math.Round(down * shiftPct / 100.0);
+        if (top < 0) top = 0;
+        if (top > maxTop) top = maxTop;
+        return top;
+    }
+
     public void RepositionExtra()
     {
         if (PoliceMode != 2) return;
         var scr = Screen.PrimaryScreen.Bounds;
         float unit = scr.Width / 1920f;
         int dx = (int)Math.Round(scr.Width * Style.PoliceExtraShiftX / 100f);
-        int dy = (int)Math.Round(scr.Height * Style.PoliceExtraShiftY / 100f);
         if (Style.PoliceExtraSide == "left") Left = (int)Math.Round(32 * unit) + dx;
         else if (Style.PoliceExtraSide == "right") Left = (int)Math.Round(scr.Width - Width - 32 * unit) + dx;
         else Left = (scr.Width - Width) / 2 + dx;
         if (Left < 0) Left = 0;
         // 只按自己的上下偏移落位，卡片动不跟着动；压到卡片才让位
-        Top = (int)Math.Round(scr.Height * 0.76f) - Height + dy;
+        Top = ShiftedTop((int)Math.Round(scr.Height * 0.76f) - Height, Height, scr.Height, Style.PoliceExtraShiftY);
         int gapP = (int)(8 * unit);
         var plate = PoliceHud;
         if (plate != null && plate != this && plate.Visible && plate.Height > 8)
@@ -1640,7 +1657,6 @@ class Hud : Form
                 Premultiply(bmp);
 
                 int dx = (int)Math.Round(scr.Width * Style.PoliceExtraShiftX / 100f);
-                int dy = (int)Math.Round(scr.Height * Style.PoliceExtraShiftY / 100f);
                 if (Style.PoliceExtraSide == "left") Left = (int)Math.Round(32 * unit) + dx;
                 else if (Style.PoliceExtraSide == "right") Left = (int)Math.Round(scr.Width - wi - 32 * unit) + dx;
                 else Left = (scr.Width - wi) / 2 + dx;
@@ -1648,7 +1664,7 @@ class Hud : Form
                 if (Left > scr.Width - wi) Left = Math.Max(0, scr.Width - wi);
                 // 位置只由这条自己的「左右/上下」决定，卡片上下动不再牵着它走；
                 // 只有真的压到卡片上时才往上让一层
-                Top = (int)Math.Round(scr.Height * 0.76f) - hi + dy;
+                Top = ShiftedTop((int)Math.Round(scr.Height * 0.76f) - hi, hi, scr.Height, Style.PoliceExtraShiftY);
                 int gapP = (int)(8 * unit);
                 var plate = PoliceHud;
                 if (plate != null && plate != this && plate.Visible && plate.Height > 8)
