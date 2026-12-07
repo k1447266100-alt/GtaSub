@@ -4415,9 +4415,21 @@ class SettingsForm : Form
             var oldTop = new int[movers.Length];
             for (int i = 0; i < movers.Length; i++) oldTop[i] = movers[i].Top;
 
+            var topTip = new Label
+            {
+                Text = "三个开关各管一段，别当成互相替代：\n"
+                     + "① 开机自启 ＝ 登录 Windows 就在后台待命（常驻路线）\n"
+                     + "② 随游戏一起打开 ＝ 往启动器 cmd 写一行，开游戏时才拉起（跟游戏走路线）\n"
+                     + "①② 选一条即可。「跟随游戏启停」管的是它已经在跑之后：游戏起才显示并识别，游戏退就隐藏并停。",
+                Left = (int)(18 * s), Top = (int)(10 * s),
+                Width = (int)(544 * s), Height = (int)(66 * s), AutoSize = false,
+                Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.FromArgb(70, 70, 70)
+            };
+            f.Controls.Add(topTip);
+
             int[,] pos = new int[,] {
-                {18,16,520,26}, {18,44,520,26}, {18,72,552,26}, {38,96,540,18},
-                {18,122,552,26}, {38,146,540,18}, {18,172,552,26}, {18,200,552,26} };
+                {18,82,520,26}, {18,110,520,26}, {18,138,552,26}, {38,162,540,18},
+                {18,188,552,26}, {38,212,540,18}, {18,238,552,26}, {18,266,552,26} };
             for (int i = 0; i < movers.Length; i++)
             {
                 f.Controls.Add(movers[i]);
@@ -4425,11 +4437,20 @@ class SettingsForm : Form
                 movers[i].Bounds = new Rectangle((int)(pos[i,0] * s), (int)(pos[i,1] * s),
                                                  (int)(pos[i,2] * s), (int)(pos[i,3] * s));
             }
-            var ok = new Button { Text = "关闭", Left = (int)(18 * s), Top = (int)(240 * s), Width = (int)(120 * s), Height = (int)(30 * s) };
+            var ok = new Button { Text = "关闭", Left = (int)(18 * s), Top = (int)(308 * s), Width = (int)(120 * s), Height = (int)(30 * s) };
             ok.Click += (a, b) => f.DialogResult = DialogResult.OK;
             f.Controls.Add(ok);
             f.AcceptButton = ok; f.CancelButton = ok;
-            f.ClientSize = new Size((int)(580 * s), (int)(284 * s));
+
+            // 每个开关都挂一条白话说明，鼠标停上去能看到“它是干嘛的、和别的什么关系”
+            var tips = new ToolTip { AutoPopDelay = 15000, InitialDelay = 250, ReshowDelay = 120 };
+            tips.SetToolTip(autoGame, "GtaSub 已经在跑之后的行为：检测到游戏启动就显示字幕并开始识别，游戏退出就隐藏并停止识别。\r\n不勾＝GtaSub 一启动就常驻显示、引擎一直在跑。");
+            tips.SetToolTip(exitWithGame, "游戏退出后顺手把 GtaSub 也关掉，不留在后台。\r\n下次开游戏靠「开机自启」或「随游戏一起打开」之一把它拉起来。");
+            tips.SetToolTip(runStartup, "写 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run 一个 GtaSub 项：登录 Windows 后在后台待命。\r\n和「随游戏一起打开」二选一即可；exe 换过目录要重新勾一次。");
+            tips.SetToolTip(hookCmd, "往当前启动器脚本（如 series-x.cmd）末尾写一行，开游戏时顺带拉起 GtaSub，平时不占后台。\r\n和「开机自启」二选一即可；启动器更新覆盖脚本后要重新勾。");
+            tips.SetToolTip(autoScale, "1920×1080 为基准，按屏幕分辨率自动换算字号，换显示器不用手调。");
+            tips.SetToolTip(checkLibs, "启动时核对 GameSub 下的字幕库，缺哪路提示哪路；关掉＝不再提醒。");
+            f.ClientSize = new Size((int)(580 * s), (int)(352 * s));
 
             f.FormClosing += (a, b) =>
             {
