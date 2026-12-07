@@ -4994,7 +4994,7 @@ class SettingsForm : Form
 
 static class Program
 {
-    public const string Ver = "1.4";   // 版本号：发出去之后更新只换 exe，这里能看出对方跑的是哪版
+    public const string Ver = "1.5.2";   // 版本号：发出去之后更新只换 exe，这里能看出对方跑的是哪版
 
     static string Get(Dictionary<string, string> ini, string k, string dflt)
     {
