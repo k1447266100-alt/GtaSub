@@ -3765,6 +3765,8 @@ class SettingsForm : Form
     Label tipLbl;
     ToolTip tipStartup;
     Label startupHint;
+    Label brHint;
+    Button brApply;
     float uiScale = 1f;
     bool subPosOpen, polPosOpen, musPosOpen;
     Label subShiftXVal, subShiftYVal, polShiftXVal, polShiftYVal;
@@ -4088,6 +4090,7 @@ class SettingsForm : Form
         Controls.Add(gp);
 
         // 识别分支：五路各自开关，关掉哪路哪路就不再上屏（引擎照常在跑，只是不画）
+        // 这一组和开机/联动一起收进「设置…」弹窗，主窗口只留字幕/歌词/警情三块
         var gb = new GroupBox { Text = "识别分支（单独关掉吵的那一路）", Left = 14, Top = 588, Width = 572, Height = 92 };
         gbBox = gb;
         brRadio = new CheckBox { Text = "电台播音", Left = 18, Top = 24, Width = 118, Height = 26, Checked = Style.BrRadio };
@@ -4098,7 +4101,7 @@ class SettingsForm : Form
         gb.Controls.Add(brNpc);
         gb.Controls.Add(brPolice);
         gb.Controls.Add(brMusic);
-        var brHint = new Label
+        brHint = new Label
         {
             Text = "勾掉只停显示；要真从引擎里停掉这一路，点右边按钮（约 2 秒）",
             Left = 18, Top = 58, Width = 380, Height = 22, AutoSize = false,
@@ -4106,7 +4109,7 @@ class SettingsForm : Form
         };
         gb.Controls.Add(brHint);
         // 引擎只在启动时读清单：改完必须重启 worker 才真的不跑那一路
-        var brApply = new Button { Text = "应用到引擎（重启）", Left = 402, Top = 52, Width = 152, Height = 26 };
+        brApply = new Button { Text = "应用到引擎（重启）", Left = 402, Top = 52, Width = 152, Height = 26 };
         brApply.Click += (s2, e) =>
         {
             Apply();
@@ -4199,7 +4202,7 @@ class SettingsForm : Form
         };
         Controls.Add(startupHint);
 
-        moreBtn = new Button { Text = "更多设置（开机/联动/字幕库）…", Left = 14, Top = 706, Width = 300, Height = 28 };
+        moreBtn = new Button { Text = "设置…（开机 / 联动 / 识别分支 / 字幕库）", Left = 14, Top = 706, Width = 380, Height = 28 };
         moreBtn.Click += (s2, e) => OpenMore();
         Controls.Add(moreBtn);
         // 这些开关平时藏起来，点“更多设置”才在独立小窗里露面
@@ -4693,15 +4696,17 @@ class SettingsForm : Form
         subPosBtn.Text = subPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         polPosBtn.Text = polPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         musPosBtn.Text = musPosOpen ? "位置微调 ▴" : "位置微调 ▾";
-        int gsH = subPosOpen ? 270 : 170, gmH = musPosOpen ? 302 : 136, gpH = polPosOpen ? 284 : 186, gbH = 92;
+        int gsH = subPosOpen ? 270 : 170, gmH = musPosOpen ? 302 : 136, gpH = polPosOpen ? 284 : 186;
         gsBox.Height = (int)(gsH * k);
         gmBox.Top = (int)((12 + gsH + 8) * k);
         gmBox.Height = (int)(gmH * k);
         gpBox.Top = (int)((12 + gsH + 8 + gmH + 8) * k);
         gpBox.Height = (int)(gpH * k);
+        // 识别分支收进「设置…」弹窗：主窗口不再占位
+        gbBox.Visible = false;
+        gbBox.Height = 0;
         gbBox.Top = (int)((12 + gsH + 8 + gmH + 8 + gpH + 8) * k);
-        gbBox.Height = (int)(gbH * k);
-        int y = 12 + gsH + 8 + gmH + 8 + gpH + 8 + gbH + 10;
+        int y = 12 + gsH + 8 + gmH + 8 + gpH + 8 + 10;
         moreBtn.Top = (int)(y * k);
         int by = y + 34;
         resetBtn.Top = (int)(by * k);
@@ -4740,13 +4745,13 @@ class SettingsForm : Form
         float s = uiScale;
         using (var f = new Form())
         {
-            f.Text = "GtaSub · 更多设置";
+            f.Text = "GtaSub · 设置";
             f.FormBorderStyle = FormBorderStyle.FixedDialog;
             f.StartPosition = FormStartPosition.CenterParent;
             f.MinimizeBox = false; f.MaximizeBox = false; f.ShowInTaskbar = false;
             f.Font = new Font("Microsoft YaHei UI", 9f);
 
-            var movers = new Control[] { autoGame, exitWithGame, runStartup, startupHint, hookCmd, hookHint, autoScale, checkLibs };
+            var movers = new Control[] { autoGame, exitWithGame, runStartup, startupHint, hookCmd, hookHint, autoScale, checkLibs, gbBox };
             var oldTop = new int[movers.Length];
             for (int i = 0; i < movers.Length; i++) oldTop[i] = movers[i].Top;
 
@@ -4764,7 +4769,8 @@ class SettingsForm : Form
 
             int[,] pos = new int[,] {
                 {18,82,520,26}, {18,110,520,26}, {18,138,552,26}, {38,162,540,18},
-                {18,188,552,26}, {38,212,540,18}, {18,238,552,26}, {18,266,552,26} };
+                {18,188,552,26}, {38,212,540,18}, {18,238,552,26}, {18,266,552,26},
+                {6,300,572,92} };
             for (int i = 0; i < movers.Length; i++)
             {
                 f.Controls.Add(movers[i]);
@@ -4772,7 +4778,7 @@ class SettingsForm : Form
                 movers[i].Bounds = new Rectangle((int)(pos[i,0] * s), (int)(pos[i,1] * s),
                                                  (int)(pos[i,2] * s), (int)(pos[i,3] * s));
             }
-            var ok = new Button { Text = "关闭", Left = (int)(18 * s), Top = (int)(308 * s), Width = (int)(120 * s), Height = (int)(30 * s) };
+            var ok = new Button { Text = "关闭", Left = (int)(18 * s), Top = (int)(406 * s), Width = (int)(120 * s), Height = (int)(30 * s) };
             ok.Click += (a, b) => f.DialogResult = DialogResult.OK;
             f.Controls.Add(ok);
             f.AcceptButton = ok; f.CancelButton = ok;
@@ -4785,7 +4791,7 @@ class SettingsForm : Form
             tips.SetToolTip(hookCmd, "往当前启动器脚本（如 series-x.cmd）末尾写一行，开游戏时顺带拉起 GtaSub，平时不占后台。\r\n和「开机自启」二选一即可；启动器更新覆盖脚本后要重新勾。");
             tips.SetToolTip(autoScale, "1920×1080 为基准，按屏幕分辨率自动换算字号，换显示器不用手调。");
             tips.SetToolTip(checkLibs, "启动时核对 GameSub 下的字幕库，缺哪路提示哪路；关掉＝不再提醒。");
-            f.ClientSize = new Size((int)(580 * s), (int)(352 * s));
+            f.ClientSize = new Size((int)(600 * s), (int)(448 * s));
 
             f.FormClosing += (a, b) =>
             {
@@ -4796,6 +4802,8 @@ class SettingsForm : Form
                     movers[i].Visible = false;
                     movers[i].Top = oldTop[i];
                 }
+                gbBox.Height = 0;
+                LayoutPanels();
             };
             f.ShowDialog(this);
         }
