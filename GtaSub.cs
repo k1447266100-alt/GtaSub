@@ -1055,11 +1055,14 @@ class Hud : Form
     }
 
     public static void PreviewOff() { PreviewAdjust(false, false); PreviewMusic(false); }
+    public static bool PreviewOwnerVisible;   // 设置面板是否在前台：不在前台就不再喂样例
 
     // 设置里改别的项（比如把“额外加一条”关掉）会把预览窗口隐藏掉；
     // 只要预览还开着，就把样例重新贴回去，免得用户以为预览坏了
     public static void RefreshPreview()
     {
+        // 设置面板已经收起来就别再贴样例：否则关掉设置后一改别的项，样例又自己冒出来
+        if (!PreviewOwnerVisible) { if (previewMask != 0) PreviewAdjust(false, false); return; }
         if (previewMask == 0) return;
         long until = Worker.NowUs() + 900000000L;
         if ((previewMask & 1) != 0 && Current != null)
@@ -3731,7 +3734,7 @@ class SettingsForm : Form
         gs.Controls.Add(subSideR);
 
         subPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 92, Width = 118, Height = 26 };
-        subPosBtn.Click += (s2, e) => { subPosOpen = !subPosOpen; LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
+        subPosBtn.Click += (s2, e) => { subPosOpen = !subPosOpen; if (subPosOpen) { polPosOpen = false; musPosOpen = false; Hud.PreviewMusic(false); } LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
         gs.Controls.Add(subPosBtn);
 
         // 多路同时显示：电台还是主条，路人/电话另开一条贴在它上面，互不顶掉
@@ -3811,7 +3814,7 @@ class SettingsForm : Form
         gm.Controls.Add(musSideR);
 
         musPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 92, Width = 118, Height = 26 };
-        musPosBtn.Click += (s2, e) => { musPosOpen = !musPosOpen; LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); Hud.PreviewMusic(musPosOpen); };
+        musPosBtn.Click += (s2, e) => { musPosOpen = !musPosOpen; if (musPosOpen) { subPosOpen = false; polPosOpen = false; Hud.PreviewAdjust(false, false); } LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); Hud.PreviewMusic(musPosOpen); };
         gm.Controls.Add(musPosBtn);
 
         musPosPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 80, Visible = false };
@@ -3882,7 +3885,7 @@ class SettingsForm : Form
         gp.Controls.Add(polSideR);
 
         polPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 136, Width = 118, Height = 26 };
-        polPosBtn.Click += (s2, e) => { polPosOpen = !polPosOpen; LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
+        polPosBtn.Click += (s2, e) => { polPosOpen = !polPosOpen; if (polPosOpen) { subPosOpen = false; musPosOpen = false; Hud.PreviewMusic(false); } LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
         gp.Controls.Add(polPosBtn);
 
         polShiftPanel = new Panel { Left = 0, Top = 166, Width = 566, Height = 80, Visible = false };
@@ -4453,13 +4456,16 @@ class SettingsForm : Form
             sideC2.Click += (a, b) => live();
             sideR2.Click += (a, b) => live();
             colBtn.Click += (a, b) => live();
+            Hud.PreviewOwnerVisible = true;
             Hud.PreviewAdjust(false, true);
-            if (f.ShowDialog(this) != DialogResult.OK)
+            var adjOk = f.ShowDialog(this) == DialogResult.OK;
+            // 弹窗一关就把样例收掉，否则会让人以为预览关不掉
+            Hud.PreviewOff();
+            if (!adjOk)
             {
                 Style.PoliceExtraSize = oSize; Style.PoliceExtraColor = oCol;
                 Style.PoliceExtraSide = oSide; Style.PoliceExtraShiftX = oSX; Style.PoliceExtraShiftY = oSY;
                 try { if (xh != null) xh.ApplyStyle(); } catch { }
-                Hud.RefreshPreview();   // 取消只回滚数值，屏上那条样例留着，方便继续比
                 return;
             }
         }
@@ -4520,6 +4526,30 @@ class SettingsForm : Form
         closeBtn.Top = (int)(by * k);
         tipLbl.Top = (int)((by + 6) * k);
         ClientSize = new Size((int)(600 * k), (int)((by + 38) * k));
+        ClampToScreen();
+    }
+
+    // 展开“位置微调”会把面板撑高，撑完把窗口夹回工作区内，别让底部按钮掉到屏幕外
+    void ClampToScreen()
+    {
+        if (!Visible) return;
+        try
+        {
+            var wa = Screen.FromControl(this).WorkingArea;
+            int x = Math.Max(wa.Left, Math.Min(Left, wa.Right - Width));
+            int y = Math.Max(wa.Top, Math.Min(Top, wa.Bottom - Height));
+            if (x != Left || y != Top) Location = new Point(x, y);
+        }
+        catch { }
+    }
+
+    // 开发自测：三组位置微调全部收起，检查屏上样例有没有跟着撤掉
+    public void ClosePosForTest()
+    {
+        subPosOpen = polPosOpen = musPosOpen = false;
+        LayoutPanels();
+        Hud.PreviewAdjust(false, false);
+        Hud.PreviewMusic(false);
     }
 
     // 点“更多设置”弹独立小窗：这些开关平时挂在设置窗口里但隐藏，用时临时搬过去，关窗再搬回来
@@ -4786,6 +4816,13 @@ class SettingsForm : Form
             Hud.RefreshPreview();   // 改动可能把预览窗口藏了，还开着就贴回去
         }
         finally { applying = false; }
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        Hud.PreviewOwnerVisible = Visible;
+        if (!Visible) Hud.PreviewOff();   // 设置面板一收，样例字幕立刻撤掉
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -5116,6 +5153,7 @@ static class Program
         bool openSettingsOnStart = false;
         bool polAdjTest = false;
         string posTest = null;
+        bool posOffTest = false;
         bool musicTest = false;
         bool policeTest = false;
         bool laneTest = false;
@@ -5133,6 +5171,7 @@ static class Program
             else if (a == "--possub") { hud = true; openSettingsOnStart = true; posTest = "sub"; }
             else if (a == "--posmus") { hud = true; openSettingsOnStart = true; posTest = "music"; }
             else if (a == "--posboth") { hud = true; openSettingsOnStart = true; posTest = "both"; }
+            else if (a == "--posoff") { hud = true; openSettingsOnStart = true; posTest = "sub"; posOffTest = true; }
             else if (a == "--musictest") { hud = true; musicTest = true; }
             else if (a == "--poltest") { hud = true; policeTest = true; }
             else if (a == "--lanetest") { hud = true; laneTest = true; }
@@ -5668,6 +5707,12 @@ static class Program
                     tOpen.Stop();
                     showSettings();
                     if (posTest != null) settings.OpenPosForTest(posTest);
+                    if (posOffTest)
+                    {
+                        var tOff = new System.Windows.Forms.Timer { Interval = 3000 };
+                        tOff.Tick += (s4, e4) => { tOff.Stop(); settings.ClosePosForTest(); };
+                        tOff.Start();
+                    }
                     if (polAdjTest)
                     {
                         var tAdj = new System.Windows.Forms.Timer { Interval = 800 };
