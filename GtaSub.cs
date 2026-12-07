@@ -1038,7 +1038,27 @@ class Hud : Form
         previewMask |= 4;
     }
 
-    public static void PreviewOff() { PreviewAdjust(false, false); }
+    public static void PreviewOff() { PreviewAdjust(false, false); PreviewMusic(false); }
+
+    // 调歌词时屏上给一条样例歌：把 demo 曲喂给歌词面板，拖字号/宽度/高低时它自己重排
+    public static bool MusicPreviewOn;
+    public static void PreviewMusic(bool on)
+    {
+        var m = MusicHud.Current;
+        MusicPreviewOn = on;
+        if (m == null) return;
+        try
+        {
+            if (on && Style.MusicOn)
+            {
+                m.PanelVisible = true;
+                m.SetMusic(Program.DemoMusic(1));
+                m.ApplyStyle();
+            }
+            else m.SetMusic(null);
+        }
+        catch { }
+    }
     public bool IsPolice { get { return PoliceMode != 0; } }
 
     public Hud(int size, string pos) : this(size, pos, 0) { }
@@ -2895,6 +2915,7 @@ class MusicHud : Form
     float EnRowHeight { get { return Style.MusicEn ? Math.Max(8, Style.MusicSize) * scale * 0.86f : 0f; } }
     float ExtraH { get { return zhExtra * ExtraRowHeight + enExtra * EnRowHeight; } }
     public static bool DumpNext;
+    public static MusicHud Current;   // 唯一的歌词面板，调位置时要能直接喂样例
     public static bool SongActive;   // 正在放带歌词的歌
 
     // 当前这首歌里出现过的所有歌词行（标题/歌手/原词/译文），用来把混进字幕条的歌词挡掉
@@ -3749,7 +3770,7 @@ class SettingsForm : Form
         gm.Controls.Add(musSideR);
 
         musPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 92, Width = 118, Height = 26 };
-        musPosBtn.Click += (s2, e) => { musPosOpen = !musPosOpen; LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
+        musPosBtn.Click += (s2, e) => { musPosOpen = !musPosOpen; LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); Hud.PreviewMusic(musPosOpen); };
         gm.Controls.Add(musPosBtn);
 
         musPosPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 80, Visible = false };
@@ -4037,6 +4058,12 @@ class SettingsForm : Form
         };
         keep.Start();
         Hud.Log(string.Format("settings dpi={0:F2} client={1}x{2} bounds={3}", s, ClientSize.Width, ClientSize.Height, Bounds));
+    }
+
+    void EnsureMusicPreview()
+    {
+        if (loading || applying) return;
+        if (!Hud.MusicPreviewOn) Hud.PreviewMusic(true);
     }
 
     static Label Lbl(string text, int x, int y, int w)
@@ -4922,7 +4949,7 @@ static class Program
         t.Start();
     }
 
-    static Dictionary<string, object> DemoMusic(int cur)
+    public static Dictionary<string, object> DemoMusic(int cur)
     {
         string[][] lines = new string[][] {
             new string[] { "If you love somebody", "若你爱一个人" },
@@ -4951,7 +4978,7 @@ static class Program
             {"current_index", 100 + cur},
             {"position_seconds", cur * 4.0 + 0.5},
             {"playout_us", now},
-            {"valid_until_us", now + 60000000L},
+            {"valid_until_us", now + 900000000L},
             {"cues", cues}
         };
     }
@@ -5458,6 +5485,7 @@ static class Program
             // 多路同时显示：路人/电话单独一条车道（默认不开，按 ini 决定建不建）
             if (Style.MultiLane) { var lane0 = new Hud(fontSize, pos, 3); lane0.LaneKind = "npc"; }
             mh = new MusicHud();
+            MusicHud.Current = mh;
             if (!Style.CaptionsOn) { try { h.SetVisible(false); ph.SetVisible(false); xph.SetVisible(false); } catch { } }
             if (!Style.PoliceOn) { try { ph.SetVisible(false); } catch { }
                 try { xph.SetVisible(false); } catch { } }
@@ -5611,6 +5639,8 @@ static class Program
                     Hud.DumpNextPolice = true;
                     Hud.DumpNextLane = true;
                     Hud.PreviewAdjust(true, true);
+                    Hud.PreviewMusic(true);
+                    DumpMusicSoon(mh);
                 };
                 tp.Start();
             }
