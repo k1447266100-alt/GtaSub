@@ -1517,15 +1517,21 @@ class Hud : Form
         float unit = scr.Width / 1920f;
         int dx = (int)Math.Round(scr.Width * Style.PoliceExtraShiftX / 100f);
         int dy = (int)Math.Round(scr.Height * Style.PoliceExtraShiftY / 100f);
-        int topBase = (int)Math.Round(scr.Height * 0.76f) - Height;
-        var plate = PoliceHud;
-        if (plate != null && plate.Visible && plate.Height > 8)
-            topBase = plate.Top - (int)(8 * unit) - Height;
         if (Style.PoliceExtraSide == "left") Left = (int)Math.Round(32 * unit) + dx;
         else if (Style.PoliceExtraSide == "right") Left = (int)Math.Round(scr.Width - Width - 32 * unit) + dx;
         else Left = (scr.Width - Width) / 2 + dx;
-        Top = topBase + dy;
         if (Left < 0) Left = 0;
+        // 只按自己的上下偏移落位，卡片动不跟着动；压到卡片才让位
+        Top = (int)Math.Round(scr.Height * 0.76f) - Height + dy;
+        int gapP = (int)(8 * unit);
+        var plate = PoliceHud;
+        if (plate != null && plate != this && plate.Visible && plate.Height > 8)
+        {
+            bool overlapX = Left < plate.Right && Left + Width > plate.Left;
+            if (overlapX && Top + Height > plate.Top - gapP / 2 && Top < plate.Bottom + gapP)
+                Top = plate.Top - gapP - Height;
+        }
+        if (Top < 0) Top = 0;
         if (Top < 0) Top = 0;
         if (Top > scr.Height - Height) Top = Math.Max(0, scr.Height - Height);
     }
@@ -1559,16 +1565,20 @@ class Hud : Form
         using (var f2 = new Font("Microsoft YaHei UI", pxSrc, FontStyle.Regular, GraphicsUnit.Pixel))
         {
             var tgn = StringFormat.GenericTypographic;
+            // 跟主字幕条同一套观感：前面带说话人前缀（「警用电台：」），前缀着色、正文白色系
+            string tag = (speaker ?? "").Length > 0 ? speaker + "：" : "";
+            float tagW = tag.Length > 0 ? gm.MeasureString(tag, f1, PointF.Empty, tgn).Width : 0f;
             float w1 = primary.Length > 0 ? gm.MeasureString(primary, f1, PointF.Empty, tgn).Width : 0f;
             float w2 = source.Length > 0 ? gm.MeasureString(source, f2, PointF.Empty, tgn).Width : 0f;
+            float lineW = tagW + w1;
             float h1 = f1.GetHeight(gm), h2 = f2.GetHeight(gm);
             float maxW = scr.Width * 0.82f;
             // GDI+ 量出来的宽度比实际绘制的略窄，留 8% 余量，免得最后几个字被裁掉
-            float need = Math.Max(w1, w2) * 1.08f + pad * 2;
+            float need = Math.Max(lineW, w2) * 1.08f + pad * 2;
             wi = (int)Math.Ceiling(Math.Min(maxW, Math.Max(160 * unit, need))) + 1;
             hi = (int)Math.Ceiling(h1 + (source.Length > 0 ? gapLine + h2 : 0f) + pad * 2) + 1;
             inner = Math.Max(20f, wi - 1 - pad * 2);
-            tickerOverflow = Math.Max(0f, w1 - inner);
+            tickerOverflow = Math.Max(0f, lineW - inner);
             tickerOverflowSrc = Math.Max(0f, w2 - inner);
 
             using (var bmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
@@ -1579,25 +1589,33 @@ class Hud : Form
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
                     var sf = (StringFormat)StringFormat.GenericTypographic.Clone();
-                    sf.Alignment = StringAlignment.Center;
+                    sf.Alignment = StringAlignment.Near;
                     sf.LineAlignment = StringAlignment.Near;
                     sf.FormatFlags |= StringFormatFlags.NoWrap;
                     // 没有牌匾底色可依靠，先描一层黑影，浅色场景下也读得清
                     using (var sh = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
                     using (var tb = new SolidBrush(Style.PoliceExtraColor))
                     using (var eb = new SolidBrush(Style.Blend(Style.PoliceExtraColor, Color.Black, 0.18f)))
+                    using (var tagB = new SolidBrush(Style.SpeakerColor))
                     {
                         float sy = pad + Math.Max(1f, 2 * unit);
-                        g.DrawString(primary, f1, sh, new RectangleF(pad, sy, inner, h1 * 2.2f), sf);
-                        if (source.Length > 0)
-                            g.DrawString(source, f2, sh, new RectangleF(pad, sy + h1 + gapLine, inner, h2 * 2.2f), sf);
+                        float off = Math.Min(tickerOff, tickerOverflow);
+                        float offSrc = Math.Min(tickerOff, tickerOverflowSrc);
+                        // 前缀 + 正文当成一整行来居中
+                        float bx = pad + Math.Max(0f, (inner - Math.Min(inner, lineW)) / 2f);
+                        float bxSrc = pad + Math.Max(0f, (inner - Math.Min(inner, w2)) / 2f);
                         var st = g.Save();
                         g.SetClip(new RectangleF(pad, 0, inner, hi));
-                        g.DrawString(primary, f1, tb, new RectangleF(pad - Math.Min(tickerOff, tickerOverflow), pad,
-                            Math.Max(inner, w1) + 6, h1 * 2.2f), sf);
+                        if (tag.Length > 0)
+                            g.DrawString(tag, f1, sh, new RectangleF(bx - off, sy, Math.Max(inner, lineW) + 6, h1 * 2.2f), sf);
+                        g.DrawString(primary, f1, sh, new RectangleF(bx - off + tagW, sy, Math.Max(inner, lineW) + 6, h1 * 2.2f), sf);
                         if (source.Length > 0)
-                            g.DrawString(source, f2, eb, new RectangleF(pad - Math.Min(tickerOff, tickerOverflowSrc), pad + h1 + gapLine,
-                                Math.Max(inner, w2) + 6, h2 * 2.2f), sf);
+                            g.DrawString(source, f2, sh, new RectangleF(bxSrc - offSrc, sy + h1 + gapLine, Math.Max(inner, w2) + 6, h2 * 2.2f), sf);
+                        if (tag.Length > 0)
+                            g.DrawString(tag, f1, tagB, new RectangleF(bx - off, pad, Math.Max(inner, lineW) + 6, h1 * 2.2f), sf);
+                        g.DrawString(primary, f1, tb, new RectangleF(bx - off + tagW, pad, Math.Max(inner, lineW) + 6, h1 * 2.2f), sf);
+                        if (source.Length > 0)
+                            g.DrawString(source, f2, eb, new RectangleF(bxSrc - offSrc, pad + h1 + gapLine, Math.Max(inner, w2) + 6, h2 * 2.2f), sf);
                         g.Restore(st);
                     }
                 }
@@ -1605,17 +1623,22 @@ class Hud : Form
 
                 int dx = (int)Math.Round(scr.Width * Style.PoliceExtraShiftX / 100f);
                 int dy = (int)Math.Round(scr.Height * Style.PoliceExtraShiftY / 100f);
-                int topBase = (int)Math.Round(scr.Height * 0.76f) - hi;
-                // 牌匾在屏幕上就往上让，别压住它
-                var plate = PoliceHud;
-                if (plate != null && plate.Visible && plate.Height > 8)
-                    topBase = plate.Top - (int)(8 * unit) - hi;
                 if (Style.PoliceExtraSide == "left") Left = (int)Math.Round(32 * unit) + dx;
                 else if (Style.PoliceExtraSide == "right") Left = (int)Math.Round(scr.Width - wi - 32 * unit) + dx;
                 else Left = (scr.Width - wi) / 2 + dx;
-                Top = topBase + dy;
                 if (Left < 0) Left = 0;
                 if (Left > scr.Width - wi) Left = Math.Max(0, scr.Width - wi);
+                // 位置只由这条自己的「左右/上下」决定，卡片上下动不再牵着它走；
+                // 只有真的压到卡片上时才往上让一层
+                Top = (int)Math.Round(scr.Height * 0.76f) - hi + dy;
+                int gapP = (int)(8 * unit);
+                var plate = PoliceHud;
+                if (plate != null && plate != this && plate.Visible && plate.Height > 8)
+                {
+                    bool overlapX = Left < plate.Right && Left + wi > plate.Left;
+                    if (overlapX && Top + hi > plate.Top - gapP / 2 && Top < plate.Bottom + gapP)
+                        Top = plate.Top - gapP - hi;
+                }
                 if (Top < 0) Top = 0;
                 if (Top > scr.Height - hi) Top = Math.Max(0, scr.Height - hi);
                 if (Width != wi || Height != hi) { Width = wi; Height = hi; }
