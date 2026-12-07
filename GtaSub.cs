@@ -1153,6 +1153,9 @@ class Hud : Form
         // 普通车道自己做排版（尺寸随文字走，位置跟着主字幕条堆），不走主条这套固定几何
         if (PoliceMode == 3) { Render(); return; }
         fontSize = (int)(Math.Max(8, Style.SubSize) * scale);
+        // 警用卡片 / 警用额外条的位置和尺寸全部由各自的 RenderPlate / RenderExtraPolice 现算，
+        // 这里先按主条几何摆一遍会让人看到“先跳到固定位置再归位”，所以直接交给 Render
+        if (IsPolice) { Render(); return; }
         var scr = Screen.PrimaryScreen.Bounds;
         Width = Math.Min((int)(scr.Width * 0.82), (int)(1600 * scale));
         Height = (int)(fontSize * 3.2f) + (int)(40 * scale);
