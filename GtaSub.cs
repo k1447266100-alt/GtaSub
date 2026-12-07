@@ -793,6 +793,9 @@ static class Style
     public static int MusicAlpha = 100;       // 歌词：正在唱的那一句
     public static int MusicPrevAlpha = 100;   // 歌词：上/下句
     public static int MusicTitleAlpha = 100;  // 歌词：歌名 + 歌手
+    // 说话人前缀：引擎给的原始名字常常很长（Central/heli dispatch），
+    // 0 = 原样、1 = 归一到短名（调度中心 / 警方 / 急救…）、2 = 完全不显示
+    public static int SpeakerMode = 1;
     public static bool AutoScale = true;      // 按屏幕分辨率自动缩放（1920×1080 = 1.0）
     public static bool CheckLibs = true;      // 启动时检查字幕库完整性（「不再提醒」会关掉它）
     // 多路同时显示：电台照旧走主字幕条，路人/电话另开一条车道贴在它上面，
@@ -1546,6 +1549,33 @@ class Hud : Form
         return top;
     }
 
+    // 说话人前缀的统一出口：三处字幕条（主条 / 路人车道 / 警用副条）都用它，
+// 免得引擎一给长名字（Central/heli dispatch）就把整行推得老远。
+    public static string TagText(string spk)
+    {
+        string s = (spk ?? "").Trim();
+        if (s.Length == 0) return "";
+        if (Style.SpeakerMode == 2) return "";
+        if (Style.SpeakerMode == 1)
+        {
+            string l = s.ToLowerInvariant();
+            if (l.Contains("dispatch") || l.Contains("central"))
+                s = l.Contains("heli") ? "空中调度" : "调度中心";
+            else if (l.Contains("police") || l.Contains("lspd") || l.Contains("cop")) s = "警方";
+            else if (l.Contains("paramedic") || l.Contains("medic") || l.Contains("ems")) s = "急救";
+            else if (l.Contains("fire")) s = "消防";
+            else if (l.Contains("tow")) s = "拖车";
+            else
+            {
+                // 没认出来的：只取斜杠前那一段，再兜个长度上限
+                int i = s.IndexOf('/');
+                if (i > 0) s = s.Substring(0, i).Trim();
+                if (s.Length > 8) s = s.Substring(0, 8);
+            }
+        }
+        return s + "：";
+    }
+
     public void RepositionExtra()
     {
         if (PoliceMode != 2) return;
@@ -1600,8 +1630,8 @@ class Hud : Form
         using (var f2 = new Font("Microsoft YaHei UI", pxSrc, FontStyle.Regular, GraphicsUnit.Pixel))
         {
             var tgn = StringFormat.GenericTypographic;
-            // 跟主字幕条同一套观感：前面带说话人前缀（「警用电台：」），前缀着色、正文白色系
-            string tag = (speaker ?? "").Length > 0 ? speaker + "：" : "";
+            // 跟主字幕条同一套观感：前面带说话人前缀（「调度中心：」），前缀着色、正文白色系
+            string tag = TagText(speaker);
             float tagW = tag.Length > 0 ? gm.MeasureString(tag, f1, PointF.Empty, tgn).Width : 0f;
             float w1 = primary.Length > 0 ? gm.MeasureString(primary, f1, PointF.Empty, tgn).Width : 0f;
             float w2 = source.Length > 0 ? gm.MeasureString(source, f2, PointF.Empty, tgn).Width : 0f;
@@ -1722,7 +1752,7 @@ class Hud : Form
         {
             var tgn = StringFormat.GenericTypographic;
             // 跟主字幕条一样带说话人前缀（「路人：」「路人 A：」），前缀用粉色/暖黄，正文白色
-            string tag = (speaker ?? "").Length > 0 ? speaker + "：" : "";
+            string tag = TagText(speaker);
             float tagW = tag.Length > 0 ? gm.MeasureString(tag, f1, PointF.Empty, tgn).Width : 0f;
             float w1 = primary.Length > 0 ? gm.MeasureString(primary, f1, PointF.Empty, tgn).Width : 0f;
             float w2 = source.Length > 0 ? gm.MeasureString(source, f2, PointF.Empty, tgn).Width : 0f;
@@ -1841,8 +1871,17 @@ class Hud : Form
         var mob = new Dictionary<string, object>(); mob["description"] = "轿车"; mob["colorLabel"] = "黑色"; st["mobility"] = mob;
         var sus = new Dictionary<string, object>(); sus["label"] = "2 名嫌犯"; st["suspects"] = sus;
         var app = new Dictionary<string, object>(); app["description"] = "男性 · 中等身材"; st["appearance"] = app;
+        // 支援单位（原生卡底部那排 chip）：路障已设、直升机在场、特警在途。
+        // updatedAt 用递增计数，样例在预览里不会因为「20 秒没刷新」自己消失
+        demoDepTick++;
+        string tick = "demo" + demoDepTick;
+        var dep1 = new Dictionary<string, object>(); dep1["unit"] = "路障"; dep1["stage"] = "on_scene"; dep1["label"] = "公路路障已设置"; dep1["updatedAt"] = tick;
+        var dep2 = new Dictionary<string, object>(); dep2["unit"] = "空中单位"; dep2["stage"] = "on_scene"; dep2["updatedAt"] = tick;
+        var dep3 = new Dictionary<string, object>(); dep3["unit"] = "特警"; dep3["stage"] = "en_route"; dep3["updatedAt"] = tick;
+        st["deployments"] = new List<object> { dep1, dep2, dep3 };
         return st;
     }
+    static int demoDepTick;
 
     public void EnterDemoStatus()
     {
@@ -1998,6 +2037,8 @@ class Hud : Form
         string unit = SV(it, "unit");
         if (unit.Length == 0) unit = "支援";
         string phase = SupportPhase(SV(it, "stage"));
+        // 引擎那一路叫「空中单位」，屏上照原生叫「直升机」更好认
+        if (unit == "空中单位") unit = "直升机";
         if (unit == "路障")
         {
             if (phase == "pending") return "路障待部署";
@@ -2621,7 +2662,7 @@ class Hud : Form
                         if (line1.Length > 0) totalH += h1;
                         if (line2.Length > 0) totalH += h2 + gap;
                         float y = (h - totalH) / 2f;
-                        string tag = speaker.Length > 0 ? speaker + "：" : "";
+                        string tag = TagText(speaker);
                         // 横向锚点：贴左/贴右时文字贴屏幕边（留 32 逻辑 px），否则居中
                         bool sideL = Style.SubSide == "left";
                         bool sideR = Style.SubSide == "right";
@@ -4508,6 +4549,7 @@ class SettingsForm : Form
         int sxVal = Math.Max(-100, Math.Min(100, Style.PoliceExtraShiftX));
         int syVal = Math.Max(-100, Math.Min(100, Style.PoliceExtraShiftY));
         int alphaVal = Style.ClampAlpha(Style.PoliceExtraAlpha);
+        int preVal = Math.Max(0, Math.Min(2, Style.SpeakerMode));
 
         using (var f = new Form())
         {
@@ -4534,8 +4576,22 @@ class SettingsForm : Form
             sideR2.Click += (a, b) => { sideVal = "right"; sideL2.Checked = false; sideC2.Checked = false; sideR2.Checked = true; };
             f.Controls.Add(sideL2); f.Controls.Add(sideC2); f.Controls.Add(sideR2);
 
-            var prev = new Panel { Left = 18, Top = 244, Width = 484, Height = 124, BackColor = Color.FromArgb(18, 18, 18) };
+            var prev = new Panel { Left = 18, Top = 284, Width = 484, Height = 96, BackColor = Color.FromArgb(18, 18, 18) };
             f.Controls.Add(prev);
+
+            // 前缀：引擎给的名字常常很长（Central/heli dispatch），这里可以压成短名或直接不显示
+            f.Controls.Add(Lbl("前缀", 18, 248, 52));
+            var preFull = new CheckBox { Text = "完整", Left = 76, Top = 246, Width = 100, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = preVal == 0 };
+            var preShort = new CheckBox { Text = "简短", Left = 182, Top = 246, Width = 100, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = preVal == 1 };
+            var preNone = new CheckBox { Text = "不显示", Left = 288, Top = 246, Width = 100, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = preVal == 2 };
+            Action pickPre = () =>
+            {
+                preFull.Checked = preVal == 0; preShort.Checked = preVal == 1; preNone.Checked = preVal == 2;
+            };
+            preFull.Click += (a, b) => { preVal = 0; pickPre(); };
+            preShort.Click += (a, b) => { preVal = 1; pickPre(); };
+            preNone.Click += (a, b) => { preVal = 2; pickPre(); };
+            f.Controls.Add(preFull); f.Controls.Add(preShort); f.Controls.Add(preNone);
 
             // 不透明度：这条副字幕条单独淡，不影响警用卡片
             f.Controls.Add(Lbl("透明", 18, 208, 52));
@@ -4608,14 +4664,15 @@ class SettingsForm : Form
                 }
             };
 
-            var okBtn = new Button { Text = "确定", Left = 386, Top = 386, Width = 116, Height = 30 };
-            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 386, Width = 116, Height = 30 };
-            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 386, Width = 120, Height = 30 };
+            var okBtn = new Button { Text = "确定", Left = 386, Top = 392, Width = 116, Height = 30 };
+            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 392, Width = 116, Height = 30 };
+            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 392, Width = 120, Height = 30 };
             resetBtn2.Click += (a, b) =>
             {
                 sizeVal = 27; colVal = Color.FromArgb(250, 250, 250);
                 sideVal = "center"; sxVal = 0; syVal = 0;
                 alphaVal = 100;
+                preVal = 1; pickPre();
                 sizeBox.Value = 27; SetSwatch(colBtn, colVal);
                 sideL2.Checked = false; sideC2.Checked = true; sideR2.Checked = false;
                 barX.Value = 0; barY.Value = 0; barA.Value = 100; valA.Text = "100%";
@@ -4628,7 +4685,7 @@ class SettingsForm : Form
             f.AcceptButton = okBtn;
             f.CancelButton = cancelBtn;
             ScaleAll(f, s);
-            f.ClientSize = new Size((int)(520 * s), (int)(430 * s));
+            f.ClientSize = new Size((int)(520 * s), (int)(442 * s));
 
             // 屏上实时预览：改字号/颜色/位置立刻反映到真的那条字幕上，取消就退回原值
             int oSize = Style.PoliceExtraSize;
@@ -4636,6 +4693,7 @@ class SettingsForm : Form
             string oSide = Style.PoliceExtraSide;
             int oSX = Style.PoliceExtraShiftX, oSY = Style.PoliceExtraShiftY;
             int oAlpha = Style.PoliceExtraAlpha;
+            int oMode = Style.SpeakerMode;
             var xh = Hud.PoliceExtraHud;
             Action live = () =>
             {
@@ -4645,12 +4703,16 @@ class SettingsForm : Form
                 Style.PoliceExtraShiftX = sxVal;
                 Style.PoliceExtraShiftY = syVal;
                 Style.PoliceExtraAlpha = alphaVal;
-                try { if (xh != null) xh.ApplyStyle(); } catch { }
+                Style.SpeakerMode = preVal;
+                try { if (xh != null) { xh.ApplyStyle(); xh.RepositionExtra(); } } catch { }
             };
             barX.ValueChanged += (a, b) => live();
             barY.ValueChanged += (a, b) => live();
             barA.ValueChanged += (a, b) => live();
             sizeBox.ValueChanged += (a, b) => live();
+            preFull.Click += (a, b) => live();
+            preShort.Click += (a, b) => live();
+            preNone.Click += (a, b) => live();
             sideL2.Click += (a, b) => live();
             sideC2.Click += (a, b) => live();
             sideR2.Click += (a, b) => live();
@@ -4665,6 +4727,7 @@ class SettingsForm : Form
                 Style.PoliceExtraSize = oSize; Style.PoliceExtraColor = oCol;
                 Style.PoliceExtraSide = oSide; Style.PoliceExtraShiftX = oSX; Style.PoliceExtraShiftY = oSY;
                 Style.PoliceExtraAlpha = oAlpha;
+                Style.SpeakerMode = oMode;
                 try { if (xh != null) xh.ApplyStyle(); } catch { }
                 return;
             }
@@ -4676,6 +4739,7 @@ class SettingsForm : Form
         Style.PoliceExtraShiftX = sxVal;
         Style.PoliceExtraShiftY = syVal;
         Style.PoliceExtraAlpha = alphaVal;
+        Style.SpeakerMode = preVal;
         // 点了确定就是要看这条：顺手把开关打开
         loading = true;
         policeExtra.Checked = true;
@@ -5064,7 +5128,7 @@ class SettingsForm : Form
 
 static class Program
 {
-    public const string Ver = "1.5.3";   // 版本号：发出去之后更新只换 exe，这里能看出对方跑的是哪版
+    public const string Ver = "1.5.4";   // 版本号：发出去之后更新只换 exe，这里能看出对方跑的是哪版
 
     static string Get(Dictionary<string, string> ini, string k, string dflt)
     {
@@ -5290,6 +5354,7 @@ static class Program
         ini["music_alpha"] = Style.MusicAlpha.ToString(CultureInfo.InvariantCulture);
         ini["music_prev_alpha"] = Style.MusicPrevAlpha.ToString(CultureInfo.InvariantCulture);
         ini["music_title_alpha"] = Style.MusicTitleAlpha.ToString(CultureInfo.InvariantCulture);
+        ini["speaker_mode"] = Style.SpeakerMode.ToString(CultureInfo.InvariantCulture);
         
         ini["police_extra_size"] = Style.PoliceExtraSize.ToString(CultureInfo.InvariantCulture);
         ini["police_extra_color"] = Style.ToHex(Style.PoliceExtraColor);
@@ -5486,6 +5551,7 @@ static class Program
         Style.MusicAlpha = Style.ClampAlpha(int.Parse(Get(ini, "music_alpha", "100"), CultureInfo.InvariantCulture));
         Style.MusicPrevAlpha = Style.ClampAlpha(int.Parse(Get(ini, "music_prev_alpha", "100"), CultureInfo.InvariantCulture));
         Style.MusicTitleAlpha = Style.ClampAlpha(int.Parse(Get(ini, "music_title_alpha", "100"), CultureInfo.InvariantCulture));
+        try { Style.SpeakerMode = Math.Max(0, Math.Min(2, int.Parse(Get(ini, "speaker_mode", "1"), CultureInfo.InvariantCulture))); } catch { Style.SpeakerMode = 1; }
         
         try { Style.PoliceExtraSize = int.Parse(Get(ini, "police_extra_size", "30"), CultureInfo.InvariantCulture); } catch { Style.PoliceExtraSize = 30; }
         Style.PoliceExtraColor = Style.Parse(Get(ini, "police_extra_color", "#FAFAFA"), Color.FromArgb(250, 250, 250));
@@ -6126,6 +6192,9 @@ static class Program
                                "各单位注意，嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截。",
                                Worker.NowUs() + 60000000, "调度中心");
                 ph.ApplyStyle();
+                // 自测也把状态卡带上（含路障 / 直升机 / 特警 三枚支援 chip），
+                // 不然 dump 出来只有一条字幕，看不出卡片整体长什么样
+                ph.EnterDemoStatus();
                 Hud.DumpNextPolice = true;
                 ph.ShowCaption("Suspect vehicle heading north on Bayside Avenue. All nearby units set up a roadblock!",
                                "各单位注意，嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截！",
