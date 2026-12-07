@@ -779,6 +779,7 @@ static class Style
     public static int PoliceShiftX = 0;       // 警情面板水平微调
     public static int PoliceShiftY = -30;     // 警情面板垂直微调
     // 警用电台字幕：额外一条「普通字幕条」，跟牌匾、状态卡同时显示，互不占用
+    public static bool PoliceCapOn = true;    // 警用卡片下方那条字幕（警用电台文字）独立开关
     public static bool PoliceExtra = false;   // 额外普通字幕条开关（多一条，不是替换）
     public static int PoliceExtraSize = 30;   // 这条字幕条的字号（逻辑 px）
     public static Color PoliceExtraColor = Color.FromArgb(250, 250, 250);
@@ -1019,12 +1020,14 @@ class Hud : Form
             m.PreviewForce = true;
             try { m.ShowCaption(PreviewEn, PreviewZh, until, "电台"); } catch { }
         }
-        if ((want & 2) != 0 && PoliceHud != null && Style.PoliceOn)
+        // 预览不受“显示警情面板 / 显示卡片下方字幕 / 额外加一条”这几个勾约束：
+        // 用户在调位置，就得看见东西，否则只会以为按钮坏了
+        if ((want & 2) != 0 && PoliceHud != null)
         {
             PoliceHud.PreviewForce = true;
             try { PoliceHud.SetVisible(true); PoliceHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
         }
-        if ((want & 4) != 0 && PoliceExtraHud != null && Style.PoliceOn)
+        if ((want & 4) != 0 && PoliceExtraHud != null)
         {
             PoliceExtraHud.PreviewForce = true;
             try { PoliceExtraHud.SetVisible(true); PoliceExtraHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
@@ -1043,7 +1046,7 @@ class Hud : Form
     {
         PreviewAdjust(false, false);
         var xe = PoliceExtraHud;
-        if (xe != null && Style.PoliceOn)
+        if (xe != null)
         {
             xe.PreviewForce = true;
             try { xe.SetVisible(true); xe.ShowCaption(PreviewPolEn, PreviewPolZh, Worker.NowUs() + 900000000L, "调度中心"); } catch { }
@@ -1373,7 +1376,8 @@ class Hud : Form
             using (var g = Graphics.FromImage(bmp))
             {
                 g.Clear(Color.Transparent);
-                bool capOn = visibleOn && (primary.Length > 0 || source.Length > 0);
+                bool capOn = visibleOn && (primary.Length > 0 || source.Length > 0)
+                             && (Style.PoliceCapOn || PreviewForce);
                 if (capOn)
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -3638,7 +3642,7 @@ class SettingsForm : Form
     CheckBox subPosB, subPosT;
     string subPosVal = "bottom";
     CheckBox musOn, musEn, autoGame, capOn, exitWithGame, runStartup, policeOn, autoScale, checkLibs, multiLane;
-        CheckBox policeExtra;
+        CheckBox policeExtra, polCapOn;
         Button policeAdjBtn;
     CheckBox hookCmd;
     Label hookHint;
@@ -3840,31 +3844,35 @@ class SettingsForm : Form
         tipBar.SetToolTip(musTopBar, "垂直位置：往左拖＝往上，往右拖＝往下");
         Controls.Add(gm);
 
-        var gp = new GroupBox { Text = "警情面板", Left = 14, Top = 444, Width = 572, Height = 168 };
+        var gp = new GroupBox { Text = "警情面板", Left = 14, Top = 444, Width = 572, Height = 186 };
         gpBox = gp;
-        policeOn = new CheckBox { Text = "显示警情面板（警用电台字幕 + 追捕状态卡）", Left = 18, Top = 24, Width = 520, Height = 26, Checked = Style.PoliceOn };
+        policeOn = new CheckBox { Text = "显示警用卡片与追捕状态卡（警情面板总开关）", Left = 18, Top = 24, Width = 520, Height = 26, Checked = Style.PoliceOn };
         gp.Controls.Add(policeOn);
         // 额外加一条普通字幕条：警用电台的内容用普通条样式再显示一遍，和牌匾、状态卡共存
-        policeExtra = new CheckBox { Text = "额外加一条普通字幕条（与牌匾、状态卡共存）", Left = 18, Top = 50, Width = 360, Height = 26, Checked = Style.PoliceExtra };
+        policeExtra = new CheckBox { Text = "额外加一条普通字幕条（与警用卡片、状态卡共存）", Left = 18, Top = 50, Width = 360, Height = 26, Checked = Style.PoliceExtra };
         policeExtra.CheckedChanged += (s2, e) => { if (!loading) Apply(); };
         gp.Controls.Add(policeExtra);
+        // 卡片下方那条字幕（警用电台文字）单独一个开关：关掉它卡片里就只剩调度徽标和状态卡
+        polCapOn = new CheckBox { Text = "显示卡片下方的字幕（警用电台文字）", Left = 18, Top = 76, Width = 460, Height = 26, Checked = Style.PoliceCapOn };
+        polCapOn.CheckedChanged += (s2, e) => { if (!loading) Apply(); };
+        gp.Controls.Add(polCapOn);
         policeAdjBtn = new Button { Text = "调整字幕…", Left = 396, Top = 48, Width = 118, Height = 26 };
         policeAdjBtn.Click += (s2, e) => OpenPoliceAdjust();
         gp.Controls.Add(policeAdjBtn);
-        gp.Controls.Add(Lbl("牌匾字号", 18, 92, 60));
-        policeSize = new NumericUpDown { Left = 84, Top = 90, Width = 82, Minimum = 11, Maximum = 48, Value = Math.Max(11, Math.Min(48, Style.PoliceSize)) };
+        gp.Controls.Add(Lbl("卡片字号", 18, 104, 60));
+        policeSize = new NumericUpDown { Left = 84, Top = 102, Width = 82, Minimum = 11, Maximum = 48, Value = Math.Max(11, Math.Min(48, Style.PoliceSize)) };
         gp.Controls.Add(policeSize);
-        gp.Controls.Add(Lbl("牌匾位置", 18, 128, 60));
+        gp.Controls.Add(Lbl("卡片位置", 18, 140, 60));
         polSideVal = Style.PolicePos == "right" ? "right" : "left";
         polSideL = new CheckBox
         {
-            Text = "屏幕左侧", Left = 84, Top = 126, Width = 104, Height = 26,
+            Text = "屏幕左侧", Left = 84, Top = 138, Width = 104, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = polSideVal == "left"
         };
         polSideR = new CheckBox
         {
-            Text = "屏幕右侧", Left = 196, Top = 126, Width = 104, Height = 26,
+            Text = "屏幕右侧", Left = 196, Top = 138, Width = 104, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = polSideVal == "right"
         };
@@ -3873,11 +3881,11 @@ class SettingsForm : Form
         gp.Controls.Add(polSideL);
         gp.Controls.Add(polSideR);
 
-        polPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 124, Width = 118, Height = 26 };
+        polPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 136, Width = 118, Height = 26 };
         polPosBtn.Click += (s2, e) => { polPosOpen = !polPosOpen; LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
         gp.Controls.Add(polPosBtn);
 
-        polShiftPanel = new Panel { Left = 0, Top = 152, Width = 566, Height = 80, Visible = false };
+        polShiftPanel = new Panel { Left = 0, Top = 166, Width = 566, Height = 80, Visible = false };
         polShiftPanel.Controls.Add(Lbl("左右", 18, 12, 52));
         polShiftX = new TrackBar
         {
@@ -3903,7 +3911,8 @@ class SettingsForm : Form
         var tipPolice = new ToolTip();
         tipPolice.SetToolTip(policeSize, "警情板的中文字号（逻辑像素，原生是 16）");
         tipPolice.SetToolTip(policeOn, "关掉后警用电台不再单独弹面板，警情内容也不会回到底部字幕条");
-        tipPolice.SetToolTip(policeExtra, "多开一条普通字幕条显示警用电台文字：牌匾和追捕状态卡照旧，主字幕也不受影响");
+        tipPolice.SetToolTip(policeExtra, "多开一条普通字幕条显示警用电台文字：警用卡片和追捕状态卡照旧，主字幕也不受影响");
+        tipPolice.SetToolTip(polCapOn, "警用卡片里那一行字幕（中英对照）的开关：关掉后卡片只留调度徽标和追捕状态卡");
         tipPolice.SetToolTip(policeAdjBtn, "这条字幕条的字号 / 颜色 / 左右位置 / 上下微调，带预览");
         Controls.Add(gp);
 
@@ -4288,6 +4297,18 @@ class SettingsForm : Form
     // 只动普通条这一套参数，牌匾那套（字号/左右/微调）仍在设置面板里就地调。
     public void OpenPoliceAdjustForTest() { OpenPoliceAdjust(); }
 
+    // 开发自测：直接把某组“位置微调”展开，用来核对屏上预览和面板排版
+    public void OpenPosForTest(string which)
+    {
+        if (which == "both") { polPosOpen = true; subPosOpen = true; musPosOpen = false; }
+        else if (which == "police") { polPosOpen = true; subPosOpen = false; musPosOpen = false; }
+        else if (which == "sub") { subPosOpen = true; polPosOpen = false; musPosOpen = false; }
+        else { musPosOpen = true; subPosOpen = false; polPosOpen = false; }
+        LayoutPanels();
+        Hud.PreviewAdjust(subPosOpen, polPosOpen);
+        Hud.PreviewMusic(musPosOpen);
+    }
+
     void OpenPoliceAdjust()
     {
         float s = uiScale;
@@ -4484,7 +4505,7 @@ class SettingsForm : Form
         subPosBtn.Text = subPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         polPosBtn.Text = polPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         musPosBtn.Text = musPosOpen ? "位置微调 ▴" : "位置微调 ▾";
-        int gsH = subPosOpen ? 236 : 170, gmH = musPosOpen ? 200 : 136, gpH = polPosOpen ? 232 : 168, gbH = 92;
+        int gsH = subPosOpen ? 236 : 170, gmH = musPosOpen ? 200 : 136, gpH = polPosOpen ? 250 : 186, gbH = 92;
         gsBox.Height = (int)(gsH * k);
         gmBox.Top = (int)((12 + gsH + 8) * k);
         gmBox.Height = (int)(gmH * k);
@@ -4609,6 +4630,7 @@ class SettingsForm : Form
             brPolice.Checked = Style.PoliceOn;
             brMusic.Checked = Style.MusicOn;
             policeExtra.Checked = Style.PoliceExtra;
+            polCapOn.Checked = Style.PoliceCapOn;
             
             musOn.Checked = Style.MusicOn;
             musEn.Checked = Style.MusicEn;
@@ -4699,7 +4721,7 @@ class SettingsForm : Form
         brRadio.Checked = true; brNpc.Checked = true; brPolice.Checked = true; brMusic.Checked = true;
         Style.PoliceOn = true; Style.PoliceSize = 16; Style.PolicePos = "left";
         policeOn.Checked = true; policeSize.Value = 16; polSideVal = "left"; polSideL.Checked = true; polSideR.Checked = false;
-        Style.PoliceExtra = false;
+        Style.PoliceExtra = false; Style.PoliceCapOn = true;
         Style.MultiLane = false; multiLane.Checked = false;
         Style.PoliceExtraSize = 30; Style.PoliceExtraColor = Color.FromArgb(250, 250, 250);
         Style.PoliceExtraSide = "center"; Style.PoliceExtraShiftX = 0; Style.PoliceExtraShiftY = 0;
@@ -4752,6 +4774,7 @@ class SettingsForm : Form
             Style.PoliceSize = (int)policeSize.Value;
             Style.PolicePos = polSideVal;
             Style.PoliceExtra = policeExtra.Checked;
+            Style.PoliceCapOn = polCapOn.Checked;
             
             Style.SubSide = subSideL.Checked ? "left" : (subSideR.Checked ? "right" : "center");
             Style.SubShiftX = subShiftX.Value;
@@ -4999,6 +5022,7 @@ static class Program
         ini["br_npc"] = Style.BrNpc ? "on" : "off";
         ini["police_size"] = Style.PoliceSize.ToString(CultureInfo.InvariantCulture);
         ini["police_side"] = Style.PolicePos;
+        ini["police_cap"] = Style.PoliceCapOn ? "on" : "off";
         ini["police_extra"] = Style.PoliceExtra ? "on" : "off";
         ini["multi_lane"] = Style.MultiLane ? "on" : "off";
         
@@ -5091,6 +5115,7 @@ static class Program
         bool dump = false;
         bool openSettingsOnStart = false;
         bool polAdjTest = false;
+        string posTest = null;
         bool musicTest = false;
         bool policeTest = false;
         bool laneTest = false;
@@ -5104,6 +5129,10 @@ static class Program
             else if (a == "--demo") { hud = true; demo = true; Hud.Tint = true; }
             else if (a == "--settings") { hud = true; openSettingsOnStart = true; }
             else if (a == "--poladj") { hud = true; openSettingsOnStart = true; polAdjTest = true; }
+            else if (a == "--pospol") { hud = true; openSettingsOnStart = true; posTest = "police"; }
+            else if (a == "--possub") { hud = true; openSettingsOnStart = true; posTest = "sub"; }
+            else if (a == "--posmus") { hud = true; openSettingsOnStart = true; posTest = "music"; }
+            else if (a == "--posboth") { hud = true; openSettingsOnStart = true; posTest = "both"; }
             else if (a == "--musictest") { hud = true; musicTest = true; }
             else if (a == "--poltest") { hud = true; policeTest = true; }
             else if (a == "--lanetest") { hud = true; laneTest = true; }
@@ -5181,6 +5210,7 @@ static class Program
         Style.BrNpc = Get(ini, "br_npc", "on") != "off";
         try { Style.PoliceSize = int.Parse(Get(ini, "police_size", "16"), CultureInfo.InvariantCulture); } catch { Style.PoliceSize = 16; }
         Style.PolicePos = Get(ini, "police_side", "left");
+        Style.PoliceCapOn = Get(ini, "police_cap", "on") == "on";
         Style.PoliceExtra = Get(ini, "police_extra", "off") == "on";
         Style.MultiLane = Get(ini, "multi_lane", "off") == "on";
         
@@ -5581,17 +5611,17 @@ static class Program
             // 游戏不在时把 HUD 整块收起来（透明窗口不发光也不拦鼠标，但没必要留着）
             Action hideHud = () =>
             {
-                try { h.SetVisible(false); } catch { }
-                try { ph.SetVisible(false); } catch { }
-                try { xph.SetVisible(false); } catch { }
+                try { if (h == null || !h.PreviewForce) h.SetVisible(false); } catch { }
+                try { if (ph == null || !ph.PreviewForce) ph.SetVisible(false); } catch { }
+                try { if (xph == null || !xph.PreviewForce) xph.SetVisible(false); } catch { }
                 try { if (Hud.NpcLaneHud != null) Hud.NpcLaneHud.SetVisible(false); } catch { }
                 try { mh.PanelVisible = false; } catch { }
             };
             Action showHud = () =>
             {
-                try { h.SetVisible(Style.CaptionsOn); } catch { }
-                try { ph.SetVisible(Style.CaptionsOn); } catch { }
-                try { xph.SetVisible(Style.CaptionsOn && Style.PoliceOn && Style.PoliceExtra); } catch { }
+                try { h.SetVisible(Style.CaptionsOn || h.PreviewForce); } catch { }
+                try { ph.SetVisible(Style.CaptionsOn && (Style.PoliceOn || ph.PreviewForce)); } catch { }
+                try { xph.SetVisible(Style.CaptionsOn && ((Style.PoliceOn && Style.PoliceExtra) || xph.PreviewForce)); } catch { }
                 try { if (Hud.NpcLaneHud != null) Hud.NpcLaneHud.SetVisible(Style.CaptionsOn && Style.MultiLane); } catch { }
                 try { mh.PanelVisible = Style.MusicOn; } catch { }
             };
@@ -5637,6 +5667,7 @@ static class Program
                 {
                     tOpen.Stop();
                     showSettings();
+                    if (posTest != null) settings.OpenPosForTest(posTest);
                     if (polAdjTest)
                     {
                         var tAdj = new System.Windows.Forms.Timer { Interval = 800 };
@@ -5650,9 +5681,9 @@ static class Program
             {
                 try
                 {
-                    if (h != null) { h.SetVisible(Style.CaptionsOn); h.ApplyStyle(); }
-                    if (ph != null) { ph.SetVisible(Style.CaptionsOn && Style.PoliceOn); ph.ApplyStyle(); }
-                    if (xph != null) { xph.SetVisible(Style.CaptionsOn && Style.PoliceOn && Style.PoliceExtra); xph.ApplyStyle(); }
+                    if (h != null) { h.SetVisible(Style.CaptionsOn || h.PreviewForce); h.ApplyStyle(); }
+                    if (ph != null) { ph.SetVisible(Style.CaptionsOn && (Style.PoliceOn || ph.PreviewForce)); ph.ApplyStyle(); }
+                    if (xph != null) { xph.SetVisible(Style.CaptionsOn && ((Style.PoliceOn && Style.PoliceExtra) || xph.PreviewForce)); xph.ApplyStyle(); }
                     // 多路显示中途打开：这条车道之前没建，这时候补一条
                     if (Style.MultiLane && Hud.NpcLaneHud == null)
                     {
