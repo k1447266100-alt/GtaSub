@@ -999,6 +999,46 @@ class Hud : Form
     public string LaneKind = "";
     public static bool DumpNextLane;
     public static string DumpLaneName = "lane";
+
+    // ---- 调整时的屏上预览：打开「位置微调」就在真位置画一句样例，关掉就收 ----
+    // 用真实 HUD 画，所以字号/颜色/左右/上下微调全都是最终效果，不是示意图。
+    static int previewMask;   // 1 主字幕 / 2 警用牌匾 / 4 警用额外条
+    const string PreviewZh = "各单位注意，这是字幕位置预览，拖滑块看它怎么动";
+    const string PreviewEn = "Attention all units, this is a subtitle position preview.";
+    const string PreviewPolZh = "嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截";
+    const string PreviewPolEn = "Suspect vehicle heading north on Bayside Avenue.";
+
+    public static void PreviewAdjust(bool sub, bool police)
+    {
+        int want = (sub ? 1 : 0) | (police ? 6 : 0);
+        long until = Worker.NowUs() + 900000000L;   // 15 分钟，够慢慢调
+        var m = Current;
+        if ((want & 1) != 0 && (previewMask & 1) == 0 && m != null)
+            try { m.ShowCaption(PreviewEn, PreviewZh, until, "电台"); } catch { }
+        if ((want & 2) != 0 && (previewMask & 2) == 0 && PoliceHud != null && Style.PoliceOn)
+            try { PoliceHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
+        if ((want & 4) != 0 && (previewMask & 4) == 0 && PoliceExtraHud != null && Style.PoliceOn && Style.PoliceExtra)
+            try { PoliceExtraHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
+        if ((want & 1) == 0 && (previewMask & 1) != 0 && m != null)
+            try { m.ShowCaption("", "", 0); } catch { }
+        if ((want & 2) == 0 && (previewMask & 2) != 0 && PoliceHud != null)
+            try { PoliceHud.ShowCaption("", "", 0); } catch { }
+        if ((want & 4) == 0 && (previewMask & 4) != 0 && PoliceExtraHud != null)
+            try { PoliceExtraHud.ShowCaption("", "", 0); } catch { }
+        previewMask = want;
+    }
+
+    // 只预览警用“多加的那一条”，不惊动牌匾
+    public static void PreviewExtra()
+    {
+        PreviewOff();
+        var xe = PoliceExtraHud;
+        if (xe != null && Style.PoliceOn && Style.PoliceExtra)
+            try { xe.ShowCaption(PreviewPolEn, PreviewPolZh, Worker.NowUs() + 900000000L, "调度中心"); } catch { }
+        previewMask |= 4;
+    }
+
+    public static void PreviewOff() { PreviewAdjust(false, false); }
     public bool IsPolice { get { return PoliceMode != 0; } }
 
     public Hud(int size, string pos) : this(size, pos, 0) { }
@@ -1554,15 +1594,19 @@ class Hud : Form
         using (var f2 = new Font("Microsoft YaHei UI", pxSrc, FontStyle.Regular, GraphicsUnit.Pixel))
         {
             var tgn = StringFormat.GenericTypographic;
+            // 跟主字幕条一样带说话人前缀（「路人：」「路人 A：」），前缀用粉色/暖黄，正文白色
+            string tag = (speaker ?? "").Length > 0 ? speaker + "：" : "";
+            float tagW = tag.Length > 0 ? gm.MeasureString(tag, f1, PointF.Empty, tgn).Width : 0f;
             float w1 = primary.Length > 0 ? gm.MeasureString(primary, f1, PointF.Empty, tgn).Width : 0f;
             float w2 = source.Length > 0 ? gm.MeasureString(source, f2, PointF.Empty, tgn).Width : 0f;
+            float lineW = tagW + w1;
             float h1 = f1.GetHeight(gm), h2 = f2.GetHeight(gm);
             float maxW = scr.Width * 0.82f;
-            float need = Math.Max(w1, w2) * 1.08f + pad * 2;
+            float need = Math.Max(lineW, w2) * 1.08f + pad * 2;
             wi = (int)Math.Ceiling(Math.Min(maxW, Math.Max(160 * unit, need))) + 1;
             hi = (int)Math.Ceiling(h1 + (source.Length > 0 ? gapLine + h2 : 0f) + pad * 2) + 1;
             inner = Math.Max(20f, wi - 1 - pad * 2);
-            tickerOverflow = Math.Max(0f, w1 - inner);
+            tickerOverflow = Math.Max(0f, lineW - inner);
             tickerOverflowSrc = Math.Max(0f, w2 - inner);
 
             using (var bmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
@@ -1572,25 +1616,34 @@ class Hud : Form
                     g.Clear(Color.Transparent);
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                    // 贴左排：前缀 + 正文在同一行里顺序画，整块宽度就是文字宽度，看起来仍然居中
                     var sf = (StringFormat)StringFormat.GenericTypographic.Clone();
-                    sf.Alignment = StringAlignment.Center;
+                    sf.Alignment = StringAlignment.Near;
                     sf.LineAlignment = StringAlignment.Near;
                     sf.FormatFlags |= StringFormatFlags.NoWrap;
                     // 主字幕条没有底色，靠一层黑影保证浅色场景也读得清
                     using (var sh = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
                     using (var tb = new SolidBrush(Style.SubColor))
                     using (var eb = new SolidBrush(Style.Blend(Style.SubColor, Color.Black, 0.10f)))
+                    using (var tagB = new SolidBrush(speaker == "路人" ? Color.FromArgb(247, 230, 165) : Style.SpeakerColor))
                     {
                         float sy = pad + Math.Max(1f, 2 * unit);
-                        g.DrawString(primary, f1, sh, new RectangleF(pad, sy, inner, h1 * 2.2f), sf);
-                        if (source.Length > 0)
-                            g.DrawString(source, f2, sh, new RectangleF(pad, sy + h1 + gapLine, inner, h2 * 2.2f), sf);
+                        float off = Math.Min(tickerOff, tickerOverflow);
+                        float offSrc = Math.Min(tickerOff, tickerOverflowSrc);
+                        float boxW = Math.Max(inner, lineW) + 6;
                         var st = g.Save();
                         g.SetClip(new RectangleF(pad, 0, inner, hi));
-                        g.DrawString(primary, f1, tb, new RectangleF(pad - Math.Min(tickerOff, tickerOverflow), pad,
-                            Math.Max(inner, w1) + 6, h1 * 2.2f), sf);
+                        if (tag.Length > 0)
+                            g.DrawString(tag, f1, sh, new RectangleF(pad - off, sy, boxW, h1 * 2.2f), sf);
+                        g.DrawString(primary, f1, sh, new RectangleF(pad - off + tagW, sy, boxW, h1 * 2.2f), sf);
                         if (source.Length > 0)
-                            g.DrawString(source, f2, eb, new RectangleF(pad - Math.Min(tickerOff, tickerOverflowSrc), pad + h1 + gapLine,
+                            g.DrawString(source, f2, sh, new RectangleF(pad - offSrc, sy + h1 + gapLine,
+                                Math.Max(inner, w2) + 6, h2 * 2.2f), sf);
+                        if (tag.Length > 0)
+                            g.DrawString(tag, f1, tagB, new RectangleF(pad - off, pad, boxW, h1 * 2.2f), sf);
+                        g.DrawString(primary, f1, tb, new RectangleF(pad - off + tagW, pad, boxW, h1 * 2.2f), sf);
+                        if (source.Length > 0)
+                            g.DrawString(source, f2, eb, new RectangleF(pad - offSrc, pad + h1 + gapLine,
                                 Math.Max(inner, w2) + 6, h2 * 2.2f), sf);
                         g.Restore(st);
                     }
@@ -2040,7 +2093,7 @@ class Hud : Form
         if (head.Length == 0 && rows.Count == 0 && deps.Count == 0) { NoteCardOff("无可显示字段", d); return null; }
         lastCardNull = null;
 
-        float pScale = Math.Max(11, Math.Min(28, Style.PoliceSize)) / 16f;
+        float pScale = Math.Max(11, Math.Min(48, Style.PoliceSize)) / 16f;
         int pxHead = Math.Max(11, (int)Math.Round(17 * unit * pScale));
         int pxBody = Math.Max(9, (int)Math.Round(14 * unit * pScale));
         int pxMeta = Math.Max(8, (int)Math.Round(12 * unit * pScale));
@@ -2239,7 +2292,7 @@ class Hud : Form
         bool crit = kind == "officer_down";
         float remain = (float)Math.Max(0, Math.Min(1, 1 - age / 6.5));
 
-        float pScale = Math.Max(11, Math.Min(28, Style.PoliceSize)) / 16f;
+        float pScale = Math.Max(11, Math.Min(48, Style.PoliceSize)) / 16f;
         int pxBody = Math.Max(10, (int)Math.Round(14 * unit * pScale));
         int pxMeta = Math.Max(8, (int)Math.Round(11 * unit * pScale));
         float cardW = 300 * unit * pScale;
@@ -3537,7 +3590,7 @@ class SettingsForm : Form
     TrackBar subShiftX, subShiftY, polShiftX, polShiftY;
     GroupBox gsBox, gmBox, gpBox, gbBox;
     Panel subShiftPanel, polShiftPanel, musPosPanel;
-    Button subPosBtn, polPosBtn, musPosBtn, resetBtn, closeBtn;
+    Button subPosBtn, polPosBtn, musPosBtn, resetBtn, closeBtn, moreBtn;
     CheckBox subSideL, subSideR;
     Label tipLbl;
     ToolTip tipStartup;
@@ -3616,7 +3669,7 @@ class SettingsForm : Form
         gs.Controls.Add(subSideR);
 
         subPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 92, Width = 118, Height = 26 };
-        subPosBtn.Click += (s2, e) => { subPosOpen = !subPosOpen; LayoutPanels(); };
+        subPosBtn.Click += (s2, e) => { subPosOpen = !subPosOpen; LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
         gs.Controls.Add(subPosBtn);
 
         // 多路同时显示：电台还是主条，路人/电话另开一条贴在它上面，互不顶掉
@@ -3634,8 +3687,8 @@ class SettingsForm : Form
         subShiftX = new TrackBar
         {
             Left = 76, Top = 8, Width = 400, Height = 32,
-            Minimum = -30, Maximum = 30, TickStyle = TickStyle.None,
-            SmallChange = 1, LargeChange = 5, Value = Math.Max(-30, Math.Min(30, Style.SubShiftX))
+            Minimum = -100, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 1, LargeChange = 5, Value = Math.Max(-100, Math.Min(100, Style.SubShiftX))
         };
         subShiftPanel.Controls.Add(subShiftX);
         subShiftXVal = new Label { Left = 484, Top = 12, Width = 96, Text = ShiftWordX(Style.SubShiftX), AutoSize = false };
@@ -3645,8 +3698,8 @@ class SettingsForm : Form
         subShiftY = new TrackBar
         {
             Left = 76, Top = 42, Width = 400, Height = 32,
-            Minimum = -30, Maximum = 30, TickStyle = TickStyle.None,
-            SmallChange = 1, LargeChange = 5, Value = Math.Max(-30, Math.Min(30, Style.SubShiftY))
+            Minimum = -100, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 1, LargeChange = 5, Value = Math.Max(-100, Math.Min(100, Style.SubShiftY))
         };
         subShiftPanel.Controls.Add(subShiftY);
         subShiftYVal = new Label { Left = 484, Top = 46, Width = 96, Text = ShiftWordY(Style.SubShiftY), AutoSize = false };
@@ -3696,7 +3749,7 @@ class SettingsForm : Form
         gm.Controls.Add(musSideR);
 
         musPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 92, Width = 118, Height = 26 };
-        musPosBtn.Click += (s2, e) => { musPosOpen = !musPosOpen; LayoutPanels(); };
+        musPosBtn.Click += (s2, e) => { musPosOpen = !musPosOpen; LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
         gm.Controls.Add(musPosBtn);
 
         musPosPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 80, Visible = false };
@@ -3717,8 +3770,8 @@ class SettingsForm : Form
         musTopBar = new TrackBar
         {
             Left = 76, Top = 42, Width = 400, Height = 32,
-            Minimum = 10, Maximum = 88, TickStyle = TickStyle.None,
-            SmallChange = 1, LargeChange = 5, Value = Math.Max(10, Math.Min(88, Style.MusicTop))
+            Minimum = 5, Maximum = 95, TickStyle = TickStyle.None,
+            SmallChange = 1, LargeChange = 5, Value = Math.Max(5, Math.Min(95, Style.MusicTop))
         };
         musPosPanel.Controls.Add(musTopBar);
         musTopVal = new Label { Left = 484, Top = 46, Width = 76, Text = TopWord(Style.MusicTop), AutoSize = false };
@@ -3741,7 +3794,7 @@ class SettingsForm : Form
         policeAdjBtn.Click += (s2, e) => OpenPoliceAdjust();
         gp.Controls.Add(policeAdjBtn);
         gp.Controls.Add(Lbl("牌匾字号", 18, 92, 60));
-        policeSize = new NumericUpDown { Left = 84, Top = 90, Width = 82, Minimum = 11, Maximum = 28, Value = Math.Max(11, Math.Min(28, Style.PoliceSize)) };
+        policeSize = new NumericUpDown { Left = 84, Top = 90, Width = 82, Minimum = 11, Maximum = 48, Value = Math.Max(11, Math.Min(48, Style.PoliceSize)) };
         gp.Controls.Add(policeSize);
         gp.Controls.Add(Lbl("牌匾位置", 18, 128, 60));
         polSideVal = Style.PolicePos == "right" ? "right" : "left";
@@ -3763,7 +3816,7 @@ class SettingsForm : Form
         gp.Controls.Add(polSideR);
 
         polPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 124, Width = 118, Height = 26 };
-        polPosBtn.Click += (s2, e) => { polPosOpen = !polPosOpen; LayoutPanels(); };
+        polPosBtn.Click += (s2, e) => { polPosOpen = !polPosOpen; LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
         gp.Controls.Add(polPosBtn);
 
         polShiftPanel = new Panel { Left = 0, Top = 152, Width = 566, Height = 80, Visible = false };
@@ -3771,8 +3824,8 @@ class SettingsForm : Form
         polShiftX = new TrackBar
         {
             Left = 76, Top = 8, Width = 400, Height = 32,
-            Minimum = -30, Maximum = 30, TickStyle = TickStyle.None,
-            SmallChange = 1, LargeChange = 5, Value = Math.Max(-30, Math.Min(30, Style.PoliceShiftX))
+            Minimum = -100, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 1, LargeChange = 5, Value = Math.Max(-100, Math.Min(100, Style.PoliceShiftX))
         };
         polShiftPanel.Controls.Add(polShiftX);
         polShiftXVal = new Label { Left = 484, Top = 12, Width = 96, Text = ShiftWordX(Style.PoliceShiftX), AutoSize = false };
@@ -3782,8 +3835,8 @@ class SettingsForm : Form
         polShiftY = new TrackBar
         {
             Left = 76, Top = 42, Width = 400, Height = 32,
-            Minimum = -30, Maximum = 30, TickStyle = TickStyle.None,
-            SmallChange = 1, LargeChange = 5, Value = Math.Max(-30, Math.Min(30, Style.PoliceShiftY))
+            Minimum = -100, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 1, LargeChange = 5, Value = Math.Max(-100, Math.Min(100, Style.PoliceShiftY))
         };
         polShiftPanel.Controls.Add(polShiftY);
         polShiftYVal = new Label { Left = 484, Top = 46, Width = 96, Text = ShiftWordY(Style.PoliceShiftY), AutoSize = false };
@@ -3908,11 +3961,17 @@ class SettingsForm : Form
         };
         Controls.Add(startupHint);
 
+        moreBtn = new Button { Text = "更多设置（开机/联动/字幕库）…", Left = 14, Top = 706, Width = 300, Height = 28 };
+        moreBtn.Click += (s2, e) => OpenMore();
+        Controls.Add(moreBtn);
+        // 这些开关平时藏起来，点“更多设置”才在独立小窗里露面
+        autoGame.Visible = exitWithGame.Visible = runStartup.Visible = hookCmd.Visible =
+            autoScale.Visible = checkLibs.Visible = startupHint.Visible = hookHint.Visible = false;
         var reset = new Button { Text = "恢复默认", Left = 14, Top = 734, Width = 120, Height = 30 };
         reset.Click += (s2, e) => ResetDefaults();
         Controls.Add(reset);
         var close = new Button { Text = "关闭", Left = 462, Top = 734, Width = 124, Height = 30 };
-        close.Click += (s2, e) => Hide();
+        close.Click += (s2, e) => { Hud.PreviewOff(); Hide(); };
         Controls.Add(close);
         var tip = new Label
         {
@@ -4149,8 +4208,8 @@ class SettingsForm : Form
         int sizeVal = Math.Max(11, Math.Min(48, Style.PoliceExtraSize));
         Color colVal = Style.PoliceExtraColor;
         string sideVal = Style.PoliceExtraSide == "right" ? "right" : (Style.PoliceExtraSide == "left" ? "left" : "center");
-        int sxVal = Math.Max(-30, Math.Min(30, Style.PoliceExtraShiftX));
-        int syVal = Math.Max(-30, Math.Min(30, Style.PoliceExtraShiftY));
+        int sxVal = Math.Max(-100, Math.Min(100, Style.PoliceExtraShiftX));
+        int syVal = Math.Max(-100, Math.Min(100, Style.PoliceExtraShiftY));
 
         using (var f = new Form())
         {
@@ -4181,13 +4240,13 @@ class SettingsForm : Form
             f.Controls.Add(prev);
 
             f.Controls.Add(Lbl("左右", 18, 128, 52));
-            var barX = new TrackBar { Left = 76, Top = 124, Width = 300, Height = 32, Minimum = -30, Maximum = 30, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = sxVal };
+            var barX = new TrackBar { Left = 76, Top = 124, Width = 300, Height = 32, Minimum = -100, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = sxVal };
             var valX = new Label { Left = 386, Top = 128, Width = 112, AutoSize = false, Text = ShiftWordX(sxVal) };
             barX.ValueChanged += (a, b) => { sxVal = barX.Value; valX.Text = ShiftWordX(sxVal); prev.Invalidate(); };
             f.Controls.Add(barX); f.Controls.Add(valX);
 
             f.Controls.Add(Lbl("上下", 18, 172, 52));
-            var barY = new TrackBar { Left = 76, Top = 168, Width = 300, Height = 32, Minimum = -30, Maximum = 30, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = syVal };
+            var barY = new TrackBar { Left = 76, Top = 168, Width = 300, Height = 32, Minimum = -100, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = syVal };
             var valY = new Label { Left = 386, Top = 172, Width = 112, AutoSize = false, Text = ShiftWordY(syVal) };
             barY.ValueChanged += (a, b) => { syVal = barY.Value; valY.Text = ShiftWordY(syVal); prev.Invalidate(); };
             f.Controls.Add(barY); f.Controls.Add(valY);
@@ -4250,7 +4309,36 @@ class SettingsForm : Form
             ScaleAll(f, s);
             f.ClientSize = new Size((int)(520 * s), (int)(396 * s));
 
-            if (f.ShowDialog(this) != DialogResult.OK) return;
+            // 屏上实时预览：改字号/颜色/位置立刻反映到真的那条字幕上，取消就退回原值
+            int oSize = Style.PoliceExtraSize;
+            System.Drawing.Color oCol = Style.PoliceExtraColor;
+            string oSide = Style.PoliceExtraSide;
+            int oSX = Style.PoliceExtraShiftX, oSY = Style.PoliceExtraShiftY;
+            var xh = Hud.PoliceExtraHud;
+            Action live = () =>
+            {
+                Style.PoliceExtraSize = sizeVal;
+                Style.PoliceExtraColor = colVal;
+                Style.PoliceExtraSide = sideVal;
+                Style.PoliceExtraShiftX = sxVal;
+                Style.PoliceExtraShiftY = syVal;
+                try { if (xh != null) xh.ApplyStyle(); } catch { }
+            };
+            barX.ValueChanged += (a, b) => live();
+            barY.ValueChanged += (a, b) => live();
+            sizeBox.ValueChanged += (a, b) => live();
+            sideL2.Click += (a, b) => live();
+            sideC2.Click += (a, b) => live();
+            sideR2.Click += (a, b) => live();
+            colBtn.Click += (a, b) => live();
+            Hud.PreviewAdjust(false, true);
+            if (f.ShowDialog(this) != DialogResult.OK)
+            {
+                Style.PoliceExtraSize = oSize; Style.PoliceExtraColor = oCol;
+                Style.PoliceExtraSide = oSide; Style.PoliceExtraShiftX = oSX; Style.PoliceExtraShiftY = oSY;
+                try { if (xh != null) xh.ApplyStyle(); } catch { }
+                return;
+            }
         }
 
         Style.PoliceExtraSize = sizeVal;
@@ -4302,19 +4390,60 @@ class SettingsForm : Form
         gpBox.Height = (int)(gpH * k);
         gbBox.Top = (int)((12 + gsH + 8 + gmH + 8 + gpH + 8) * k);
         gbBox.Height = (int)(gbH * k);
-        int y = 12 + gsH + 8 + gmH + 8 + gpH + 8 + gbH + 12;
-        autoGame.Top = (int)(y * k);
-        exitWithGame.Top = (int)((y + 24) * k);
-        runStartup.Top = (int)((y + 48) * k);
-        hookCmd.Top = (int)((y + 72) * k);
-        autoScale.Top = (int)((y + 96) * k);
-        checkLibs.Top = (int)((y + 120) * k);
-        startupHint.Top = (int)((y + 144) * k);
-        hookHint.Top = (int)((y + 164) * k);
-        resetBtn.Top = (int)((y + 188) * k);
-        closeBtn.Top = (int)((y + 188) * k);
-        tipLbl.Top = (int)((y + 194) * k);
-        ClientSize = new Size((int)(600 * k), (int)((y + 226) * k));
+        int y = 12 + gsH + 8 + gmH + 8 + gpH + 8 + gbH + 10;
+        moreBtn.Top = (int)(y * k);
+        int by = y + 34;
+        resetBtn.Top = (int)(by * k);
+        closeBtn.Top = (int)(by * k);
+        tipLbl.Top = (int)((by + 6) * k);
+        ClientSize = new Size((int)(600 * k), (int)((by + 38) * k));
+    }
+
+    // 点“更多设置”弹独立小窗：这些开关平时挂在设置窗口里但隐藏，用时临时搬过去，关窗再搬回来
+    void OpenMore()
+    {
+        float s = uiScale;
+        using (var f = new Form())
+        {
+            f.Text = "GtaSub · 更多设置";
+            f.FormBorderStyle = FormBorderStyle.FixedDialog;
+            f.StartPosition = FormStartPosition.CenterParent;
+            f.MinimizeBox = false; f.MaximizeBox = false; f.ShowInTaskbar = false;
+            f.Font = new Font("Microsoft YaHei UI", 9f);
+
+            var movers = new Control[] { autoGame, exitWithGame, runStartup, startupHint, hookCmd, hookHint, autoScale, checkLibs };
+            var oldTop = new int[movers.Length];
+            for (int i = 0; i < movers.Length; i++) oldTop[i] = movers[i].Top;
+
+            int[,] pos = new int[,] {
+                {18,16,520,26}, {18,44,520,26}, {18,72,552,26}, {38,96,540,18},
+                {18,122,552,26}, {38,146,540,18}, {18,172,552,26}, {18,200,552,26} };
+            for (int i = 0; i < movers.Length; i++)
+            {
+                f.Controls.Add(movers[i]);
+                movers[i].Visible = true;
+                movers[i].Bounds = new Rectangle((int)(pos[i,0] * s), (int)(pos[i,1] * s),
+                                                 (int)(pos[i,2] * s), (int)(pos[i,3] * s));
+            }
+            var ok = new Button { Text = "关闭", Left = (int)(18 * s), Top = (int)(240 * s), Width = (int)(120 * s), Height = (int)(30 * s) };
+            ok.Click += (a, b) => f.DialogResult = DialogResult.OK;
+            f.Controls.Add(ok);
+            f.AcceptButton = ok; f.CancelButton = ok;
+            f.ClientSize = new Size((int)(580 * s), (int)(284 * s));
+
+            f.FormClosing += (a, b) =>
+            {
+                for (int i = 0; i < movers.Length; i++)
+                {
+                    f.Controls.Remove(movers[i]);
+                    Controls.Add(movers[i]);
+                    movers[i].Visible = false;
+                    movers[i].Top = oldTop[i];
+                }
+            };
+            f.ShowDialog(this);
+        }
+        Apply();
     }
 
     static string ShiftWordX(int v)
@@ -4518,6 +4647,7 @@ class SettingsForm : Form
         {
             e.Cancel = true;
             Hide();
+            Hud.PreviewOff();   // 关掉设置就别把样例字幕留在屏幕上
             return;
         }
         base.OnFormClosing(e);
@@ -4839,6 +4969,7 @@ static class Program
         bool musicTest = false;
         bool policeTest = false;
         bool laneTest = false;
+        bool previewTest = false;
         foreach (var a in args)
         {
             if (a == "--console") hud = false;
@@ -4850,6 +4981,7 @@ static class Program
             else if (a == "--musictest") { hud = true; musicTest = true; }
             else if (a == "--poltest") { hud = true; policeTest = true; }
             else if (a == "--lanetest") { hud = true; laneTest = true; }
+            else if (a == "--previewtest") { hud = true; previewTest = true; }
             else if (a == "--version")
             {
                 Console.WriteLine("GtaSub " + Ver);
@@ -4860,7 +4992,7 @@ static class Program
         string dir = AppDomain.CurrentDomain.BaseDirectory;
         string iniPath = Path.Combine(dir, "GtaSub.ini");
         // 同一份 GtaSub 只允许跑一个：两个实例会抢同一个回环设备，字幕会错乱
-        if (hud && !demo && !musicTest && !policeTest && !laneTest)
+        if (hud && !demo && !musicTest && !policeTest && !laneTest && !previewTest)
         {
             string tag = Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetFullPath(dir)))
                 .Replace('/', '_').Replace('+', '-').Replace('=', ' ');
@@ -5353,6 +5485,7 @@ static class Program
                     if (settings.Visible)
                     {
                         Hud.Log("hide settings (toggle)");
+                        Hud.PreviewOff();
                         settings.Hide();
                         return;
                     }
@@ -5447,6 +5580,19 @@ static class Program
             timer.Tick += (s, e) => { h.Tick(); if (ph != null) ph.Tick(); if (xph != null) xph.Tick(); if (Hud.NpcLaneHud != null) Hud.NpcLaneHud.Tick(); };
             timer.Start();
             if (dump) Hud.DumpNext = true;
+            if (previewTest)
+            {
+                var tp = new System.Windows.Forms.Timer { Interval = 1200 };
+                tp.Tick += (s2, e2) =>
+                {
+                    tp.Stop();
+                    Hud.DumpNext = true;
+                    Hud.DumpNextPolice = true;
+                    Hud.DumpNextLane = true;
+                    Hud.PreviewAdjust(true, true);
+                };
+                tp.Start();
+            }
             if (musicTest)
             {
                 // 模拟引擎真实发出的 music 事件（JSON 数组 → ArrayList），验证歌词能解出来
@@ -5565,7 +5711,7 @@ static class Program
                                Worker.NowUs() + 60000000, "调度中心");
             }
 
-            bool demoMode = demo || policeTest || laneTest;
+            bool demoMode = demo || policeTest || laneTest || previewTest;
             bool seenGame = false;
             int absentSec = 0;
             long lastTryUs = 0;
@@ -5576,7 +5722,7 @@ static class Program
             {
                 if (demoMode || !Style.AutoGame)
                 {
-                    if (worker == null && !policeTest && !laneTest) startEngine();   // poltest 只画样例，不起引擎
+                    if (worker == null && !policeTest && !laneTest && !previewTest) startEngine();   // poltest 只画样例，不起引擎
                     return;
                 }
 
