@@ -778,6 +778,13 @@ static class Style
     public static int SubShiftY = 0;          // 字幕垂直微调（占屏高百分比，正=下）
     public static int PoliceShiftX = 0;       // 警情面板水平微调
     public static int PoliceShiftY = -30;     // 警情面板垂直微调
+    // 警用电台字幕：额外一条「普通字幕条」，跟牌匾、状态卡同时显示，互不占用
+    public static bool PoliceExtra = false;   // 额外普通字幕条开关（多一条，不是替换）
+    public static int PoliceExtraSize = 30;   // 这条字幕条的字号（逻辑 px）
+    public static Color PoliceExtraColor = Color.FromArgb(250, 250, 250);
+    public static string PoliceExtraSide = "center";  // center / left / right
+    public static int PoliceExtraShiftX = 0;  // 水平微调（占屏宽百分比）
+    public static int PoliceExtraShiftY = 0;  // 上下微调（占屏高百分比）
     public static bool AutoScale = true;      // 按屏幕分辨率自动缩放（1920×1080 = 1.0）
     public static bool CheckLibs = true;      // 启动时检查字幕库完整性（「不再提醒」会关掉它）
     public static string LauncherCmd = "";    // 启动器 cmd（随游戏一起打开时往里写一行）
@@ -980,15 +987,23 @@ class Hud : Form
     long lastChangeUs;            // 上一次真正换句的时刻，用来识别"缩水片段"
     bool visibleOn = true;
     public static Hud Current;
-    public static Hud PoliceHud;      // 警情独立的第二条字幕条
-    public bool IsPolice;             // true = 警情条：不抢热键、不写 Style、叠在主字幕条上方
+    public static Hud PoliceHud;      // 警情独立的第二条字幕条（牌匾 + 状态卡）
+    public static Hud PoliceExtraHud; // 警用「普通字幕条」那条（第三条，可选）
+    // 0 = 主字幕条，1 = 警情牌匾条，2 = 警用普通字幕条（不抢热键、不写 Style）
+    public int PoliceMode;
+    public bool IsPolice { get { return PoliceMode != 0; } }
 
-    public Hud(int size, string pos) : this(size, pos, false) { }
+    public Hud(int size, string pos) : this(size, pos, 0) { }
 
-    public Hud(int size, string pos, bool police)
+    public Hud(int size, string pos, bool police) : this(size, pos, police ? 1 : 0) { }
+
+    public Hud(int size, string pos, int policeMode)
     {
-        IsPolice = police;
-        if (!police) Current = this; else PoliceHud = this;
+        PoliceMode = policeMode;
+        bool police = policeMode != 0;
+        if (policeMode == 0) Current = this;
+        else if (policeMode == 2) PoliceExtraHud = this;
+        else PoliceHud = this;
         scale = Style.K();
         fontSize = (int)((size < 0 ? 30 : size) * scale);
         if (!police)
@@ -1036,7 +1051,7 @@ class Hud : Form
         Top = (Style.SubPos == "top" ? (int)(60 * scale) : scr.Height - Height - (int)(140 * scale)) + dySub;
         Left = Math.Max(-Width / 2, Math.Min(scr.Width - Width / 2, Left));
         Top = Math.Max(0, Math.Min(scr.Height - Height, Top));
-        if (IsPolice)
+        if (PoliceMode == 1)
         {
             // 警情条叠在主字幕条外侧（下方字幕则放在它上面，上方字幕则放在它下面）
             var main = Current;
@@ -1250,7 +1265,8 @@ class Hud : Form
             using (var g = Graphics.FromImage(bmp))
             {
                 g.Clear(Color.Transparent);
-                if (visibleOn && (primary.Length > 0 || source.Length > 0))
+                bool capOn = visibleOn && (primary.Length > 0 || source.Length > 0);
+                if (capOn)
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
@@ -1310,7 +1326,7 @@ class Hud : Form
                 }
                 var cardBmp = BuildStatusCard(unit);
                 var majBmp = BuildMajorEvent(unit);
-                bool hasCap = primary.Length > 0 || source.Length > 0;
+                bool hasCap = capOn;
                 int cardH = cardBmp == null ? 0 : cardBmp.Height;
                 int majH = majBmp == null ? 0 : majBmp.Height;
                 int gapU = (int)Math.Round(8 * unit);
@@ -1366,9 +1382,137 @@ class Hud : Form
                 if (cardBmp != null) cardBmp.Dispose();
                 if (majBmp != null) majBmp.Dispose();
             }
+            // 牌匾位置一变（出了状态卡、卡片收起），额外那条跟着让位，不会被压住
+            var exHud = PoliceExtraHud;
+            if (exHud != null && exHud != this && exHud.Visible) exHud.RepositionExtra();
         }
     }
 
+    // 额外那条普通字幕条的定位：有牌匾就贴到牌匾上方，没有就落在 76% 屏高那条带
+    public void RepositionExtra()
+    {
+        if (PoliceMode != 2) return;
+        var scr = Screen.PrimaryScreen.Bounds;
+        float unit = scr.Width / 1920f;
+        int dx = (int)Math.Round(scr.Width * Style.PoliceExtraShiftX / 100f);
+        int dy = (int)Math.Round(scr.Height * Style.PoliceExtraShiftY / 100f);
+        int topBase = (int)Math.Round(scr.Height * 0.76f) - Height;
+        var plate = PoliceHud;
+        if (plate != null && plate.Visible && plate.Height > 8)
+            topBase = plate.Top - (int)(8 * unit) - Height;
+        if (Style.PoliceExtraSide == "left") Left = (int)Math.Round(32 * unit) + dx;
+        else if (Style.PoliceExtraSide == "right") Left = (int)Math.Round(scr.Width - Width - 32 * unit) + dx;
+        else Left = (scr.Width - Width) / 2 + dx;
+        Top = topBase + dy;
+        if (Left < 0) Left = 0;
+        if (Top < 0) Top = 0;
+        if (Top > scr.Height - Height) Top = Math.Max(0, scr.Height - Height);
+    }
+
+// ---------- 警用「普通字幕条」：可选的第三条字幕条 ----------
+    // 只画一条跟普通字幕同观感的文字（无牌匾、无色轨），和牌匾/状态卡、主字幕
+    // 同时存在、互不遮挡：有牌匾时自动让到牌匾上方，没有就落在 76% 屏高那条带。
+    void RenderExtraPolice()
+    {
+        var scr = Screen.PrimaryScreen.Bounds;
+        float unit = scr.Width / 1920f;
+        string primary = (line1 ?? "").Trim();
+        string source = (line2 ?? "").Trim();
+        bool hasCap = visibleOn && (primary.Length > 0 || source.Length > 0);
+        if (!hasCap)
+        {
+            tickerOverflow = tickerOverflowSrc = 0f;
+            if (Width != 1 || Height != 1) { Width = 1; Height = 1; }
+            return;
+        }
+
+        float k = Style.K();
+        int px = Math.Max(11, (int)Math.Round(Math.Max(11, Math.Min(48, Style.PoliceExtraSize)) * k));
+        int pxSrc = Math.Max(9, (int)Math.Round(px * 0.80f));
+        float pad = 10 * unit, gapLine = 3 * unit;
+        int wi, hi;
+        float inner;
+
+        using (var gm = Graphics.FromHwnd(IntPtr.Zero))
+        using (var f1 = new Font("Microsoft YaHei UI", px, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var f2 = new Font("Microsoft YaHei UI", pxSrc, FontStyle.Regular, GraphicsUnit.Pixel))
+        {
+            var tgn = StringFormat.GenericTypographic;
+            float w1 = primary.Length > 0 ? gm.MeasureString(primary, f1, PointF.Empty, tgn).Width : 0f;
+            float w2 = source.Length > 0 ? gm.MeasureString(source, f2, PointF.Empty, tgn).Width : 0f;
+            float h1 = f1.GetHeight(gm), h2 = f2.GetHeight(gm);
+            float maxW = scr.Width * 0.82f;
+            // GDI+ 量出来的宽度比实际绘制的略窄，留 8% 余量，免得最后几个字被裁掉
+            float need = Math.Max(w1, w2) * 1.08f + pad * 2;
+            wi = (int)Math.Ceiling(Math.Min(maxW, Math.Max(160 * unit, need))) + 1;
+            hi = (int)Math.Ceiling(h1 + (source.Length > 0 ? gapLine + h2 : 0f) + pad * 2) + 1;
+            inner = Math.Max(20f, wi - 1 - pad * 2);
+            tickerOverflow = Math.Max(0f, w1 - inner);
+            tickerOverflowSrc = Math.Max(0f, w2 - inner);
+
+            using (var bmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                    var sf = (StringFormat)StringFormat.GenericTypographic.Clone();
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Near;
+                    sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    // 没有牌匾底色可依靠，先描一层黑影，浅色场景下也读得清
+                    using (var sh = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
+                    using (var tb = new SolidBrush(Style.PoliceExtraColor))
+                    using (var eb = new SolidBrush(Style.Blend(Style.PoliceExtraColor, Color.Black, 0.18f)))
+                    {
+                        float sy = pad + Math.Max(1f, 2 * unit);
+                        g.DrawString(primary, f1, sh, new RectangleF(pad, sy, inner, h1 * 2.2f), sf);
+                        if (source.Length > 0)
+                            g.DrawString(source, f2, sh, new RectangleF(pad, sy + h1 + gapLine, inner, h2 * 2.2f), sf);
+                        var st = g.Save();
+                        g.SetClip(new RectangleF(pad, 0, inner, hi));
+                        g.DrawString(primary, f1, tb, new RectangleF(pad - Math.Min(tickerOff, tickerOverflow), pad,
+                            Math.Max(inner, w1) + 6, h1 * 2.2f), sf);
+                        if (source.Length > 0)
+                            g.DrawString(source, f2, eb, new RectangleF(pad - Math.Min(tickerOff, tickerOverflowSrc), pad + h1 + gapLine,
+                                Math.Max(inner, w2) + 6, h2 * 2.2f), sf);
+                        g.Restore(st);
+                    }
+                }
+                Premultiply(bmp);
+
+                int dx = (int)Math.Round(scr.Width * Style.PoliceExtraShiftX / 100f);
+                int dy = (int)Math.Round(scr.Height * Style.PoliceExtraShiftY / 100f);
+                int topBase = (int)Math.Round(scr.Height * 0.76f) - hi;
+                // 牌匾在屏幕上就往上让，别压住它
+                var plate = PoliceHud;
+                if (plate != null && plate.Visible && plate.Height > 8)
+                    topBase = plate.Top - (int)(8 * unit) - hi;
+                if (Style.PoliceExtraSide == "left") Left = (int)Math.Round(32 * unit) + dx;
+                else if (Style.PoliceExtraSide == "right") Left = (int)Math.Round(scr.Width - wi - 32 * unit) + dx;
+                else Left = (scr.Width - wi) / 2 + dx;
+                Top = topBase + dy;
+                if (Left < 0) Left = 0;
+                if (Left > scr.Width - wi) Left = Math.Max(0, scr.Width - wi);
+                if (Top < 0) Top = 0;
+                if (Top > scr.Height - hi) Top = Math.Max(0, scr.Height - hi);
+                if (Width != wi || Height != hi) { Width = wi; Height = hi; }
+                if (DumpNextPolice)
+                {
+                    DumpNextPolice = false;
+                    try
+                    {
+                        bmp.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "police-extra.png"),
+                            System.Drawing.Imaging.ImageFormat.Png);
+                        Log(string.Format("dump(police-extra) line1='{0}' line2='{1}' size={2}x{3}", primary, source, wi, hi));
+                    }
+                    catch (Exception ex) { Log("police extra dump failed " + ex.Message); }
+                }
+                Apply(bmp);
+            }
+        }
+    }
     // ---------- 警情状态卡（原生 PoliceChannelOverlay 的 statusCard） ----------
     Dictionary<string, object> policeStatus;
     long policeLostUs;      // worker 下发 null 的时刻；0 = 当前有有效状态
@@ -2078,7 +2222,12 @@ class Hud : Form
     void Render()
     {
         if (!IsHandleCreated) return;
-        if (IsPolice) { RenderPlate(); return; }
+        if (IsPolice)
+        {
+            if (PoliceMode == 2) RenderExtraPolice();
+            else RenderPlate();
+            return;
+        }
         int w = Width, h = Height;
         using (var maskFill = new Bitmap(w, h, PixelFormat.Format32bppArgb))
         using (var maskOut = new Bitmap(w, h, PixelFormat.Format32bppArgb))
@@ -3246,6 +3395,8 @@ class SettingsForm : Form
     CheckBox subPosB, subPosT;
     string subPosVal = "bottom";
     CheckBox musOn, musEn, autoGame, capOn, exitWithGame, runStartup, policeOn, autoScale, checkLibs;
+        CheckBox policeExtra;
+        Button policeAdjBtn;
     CheckBox hookCmd;
     Label hookHint;
     CheckBox brRadio, brNpc, brPolice, brMusic;
@@ -3436,24 +3587,31 @@ class SettingsForm : Form
         tipBar.SetToolTip(musTopBar, "垂直位置：往左拖＝往上，往右拖＝往下");
         Controls.Add(gm);
 
-        var gp = new GroupBox { Text = "警情面板", Left = 14, Top = 444, Width = 572, Height = 124 };
+        var gp = new GroupBox { Text = "警情面板", Left = 14, Top = 444, Width = 572, Height = 168 };
         gpBox = gp;
-        policeOn = new CheckBox { Text = "显示警情面板（警用电台字幕板 + 追捕状态卡）", Left = 18, Top = 24, Width = 520, Height = 26, Checked = Style.PoliceOn };
+        policeOn = new CheckBox { Text = "显示警情面板（警用电台字幕 + 追捕状态卡）", Left = 18, Top = 24, Width = 520, Height = 26, Checked = Style.PoliceOn };
         gp.Controls.Add(policeOn);
-        gp.Controls.Add(Lbl("字号", 18, 60, 52));
-        policeSize = new NumericUpDown { Left = 76, Top = 58, Width = 90, Minimum = 11, Maximum = 28, Value = Math.Max(11, Math.Min(28, Style.PoliceSize)) };
+        // 额外加一条普通字幕条：警用电台的内容用普通条样式再显示一遍，和牌匾、状态卡共存
+        policeExtra = new CheckBox { Text = "额外加一条普通字幕条（与牌匾、状态卡共存）", Left = 18, Top = 50, Width = 360, Height = 26, Checked = Style.PoliceExtra };
+        policeExtra.CheckedChanged += (s2, e) => { if (!loading) Apply(); };
+        gp.Controls.Add(policeExtra);
+        policeAdjBtn = new Button { Text = "调整字幕…", Left = 396, Top = 48, Width = 118, Height = 26 };
+        policeAdjBtn.Click += (s2, e) => OpenPoliceAdjust();
+        gp.Controls.Add(policeAdjBtn);
+        gp.Controls.Add(Lbl("牌匾字号", 18, 92, 60));
+        policeSize = new NumericUpDown { Left = 84, Top = 90, Width = 82, Minimum = 11, Maximum = 28, Value = Math.Max(11, Math.Min(28, Style.PoliceSize)) };
         gp.Controls.Add(policeSize);
-        gp.Controls.Add(Lbl("位置", 18, 96, 52));
+        gp.Controls.Add(Lbl("牌匾位置", 18, 128, 60));
         polSideVal = Style.PolicePos == "right" ? "right" : "left";
         polSideL = new CheckBox
         {
-            Text = "屏幕左侧", Left = 76, Top = 94, Width = 108, Height = 26,
+            Text = "屏幕左侧", Left = 84, Top = 126, Width = 104, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = polSideVal == "left"
         };
         polSideR = new CheckBox
         {
-            Text = "屏幕右侧", Left = 190, Top = 94, Width = 108, Height = 26,
+            Text = "屏幕右侧", Left = 196, Top = 126, Width = 104, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = polSideVal == "right"
         };
@@ -3462,11 +3620,11 @@ class SettingsForm : Form
         gp.Controls.Add(polSideL);
         gp.Controls.Add(polSideR);
 
-        polPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 92, Width = 118, Height = 26 };
+        polPosBtn = new Button { Text = "位置微调 ▾", Left = 396, Top = 124, Width = 118, Height = 26 };
         polPosBtn.Click += (s2, e) => { polPosOpen = !polPosOpen; LayoutPanels(); };
         gp.Controls.Add(polPosBtn);
 
-        polShiftPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 80, Visible = false };
+        polShiftPanel = new Panel { Left = 0, Top = 152, Width = 566, Height = 80, Visible = false };
         polShiftPanel.Controls.Add(Lbl("左右", 18, 12, 52));
         polShiftX = new TrackBar
         {
@@ -3492,6 +3650,8 @@ class SettingsForm : Form
         var tipPolice = new ToolTip();
         tipPolice.SetToolTip(policeSize, "警情板的中文字号（逻辑像素，原生是 16）");
         tipPolice.SetToolTip(policeOn, "关掉后警用电台不再单独弹面板，警情内容也不会回到底部字幕条");
+        tipPolice.SetToolTip(policeExtra, "多开一条普通字幕条显示警用电台文字：牌匾和追捕状态卡照旧，主字幕也不受影响");
+        tipPolice.SetToolTip(policeAdjBtn, "这条字幕条的字号 / 颜色 / 左右位置 / 上下微调，带预览");
         Controls.Add(gp);
 
         // 识别分支：五路各自开关，关掉哪路哪路就不再上屏（引擎照常在跑，只是不画）
@@ -3839,6 +3999,131 @@ class SettingsForm : Form
             : "写入目标：" + Style.LauncherCmd;
     }
 
+    // 警用字幕（普通字幕条形式）的调整窗：字号 / 颜色 / 左右位置 / 微调，带预览。
+    // 只动普通条这一套参数，牌匾那套（字号/左右/微调）仍在设置面板里就地调。
+    void OpenPoliceAdjust()
+    {
+        float s = uiScale;
+        int sizeVal = Math.Max(11, Math.Min(48, Style.PoliceExtraSize));
+        Color colVal = Style.PoliceExtraColor;
+        string sideVal = Style.PoliceExtraSide == "right" ? "right" : (Style.PoliceExtraSide == "left" ? "left" : "center");
+        int sxVal = Math.Max(-30, Math.Min(30, Style.PoliceExtraShiftX));
+        int syVal = Math.Max(-30, Math.Min(30, Style.PoliceExtraShiftY));
+
+        using (var f = new Form())
+        {
+            f.Text = "GtaSub · 警用字幕调整";
+            f.FormBorderStyle = FormBorderStyle.FixedDialog;
+            f.StartPosition = FormStartPosition.CenterParent;
+            f.MinimizeBox = false; f.MaximizeBox = false; f.ShowInTaskbar = false;
+            f.Font = new Font("Microsoft YaHei UI", 9f);
+
+            f.Controls.Add(Lbl("字号", 18, 18, 52));
+            var sizeBox = new NumericUpDown { Left = 76, Top = 16, Width = 90, Minimum = 11, Maximum = 48, Value = sizeVal };
+            f.Controls.Add(sizeBox);
+            f.Controls.Add(Lbl("颜色", 18, 54, 52));
+            var colBtn = new Button { Left = 76, Top = 52, Width = 120, Height = 28, FlatStyle = FlatStyle.Flat };
+            SetSwatch(colBtn, colVal);
+            f.Controls.Add(colBtn);
+
+            f.Controls.Add(Lbl("位置", 18, 92, 52));
+            var sideL2 = new CheckBox { Text = "贴左", Left = 76, Top = 90, Width = 104, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = sideVal == "left" };
+            var sideC2 = new CheckBox { Text = "居中", Left = 188, Top = 90, Width = 104, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = sideVal == "center" };
+            var sideR2 = new CheckBox { Text = "贴右", Left = 300, Top = 90, Width = 104, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = sideVal == "right" };
+            sideL2.Click += (a, b) => { sideVal = "left"; sideL2.Checked = true; sideC2.Checked = false; sideR2.Checked = false; };
+            sideC2.Click += (a, b) => { sideVal = "center"; sideL2.Checked = false; sideC2.Checked = true; sideR2.Checked = false; };
+            sideR2.Click += (a, b) => { sideVal = "right"; sideL2.Checked = false; sideC2.Checked = false; sideR2.Checked = true; };
+            f.Controls.Add(sideL2); f.Controls.Add(sideC2); f.Controls.Add(sideR2);
+
+            var prev = new Panel { Left = 18, Top = 216, Width = 484, Height = 124, BackColor = Color.FromArgb(18, 18, 18) };
+            f.Controls.Add(prev);
+
+            f.Controls.Add(Lbl("左右", 18, 128, 52));
+            var barX = new TrackBar { Left = 76, Top = 124, Width = 300, Height = 32, Minimum = -30, Maximum = 30, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = sxVal };
+            var valX = new Label { Left = 386, Top = 128, Width = 112, AutoSize = false, Text = ShiftWordX(sxVal) };
+            barX.ValueChanged += (a, b) => { sxVal = barX.Value; valX.Text = ShiftWordX(sxVal); prev.Invalidate(); };
+            f.Controls.Add(barX); f.Controls.Add(valX);
+
+            f.Controls.Add(Lbl("上下", 18, 172, 52));
+            var barY = new TrackBar { Left = 76, Top = 168, Width = 300, Height = 32, Minimum = -30, Maximum = 30, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = syVal };
+            var valY = new Label { Left = 386, Top = 172, Width = 112, AutoSize = false, Text = ShiftWordY(syVal) };
+            barY.ValueChanged += (a, b) => { syVal = barY.Value; valY.Text = ShiftWordY(syVal); prev.Invalidate(); };
+            f.Controls.Add(barY); f.Controls.Add(valY);
+
+            sizeBox.ValueChanged += (a, b) => { sizeVal = (int)sizeBox.Value; prev.Invalidate(); };
+            colBtn.Click += (a, b) =>
+            {
+                using (var dlg = new ColorDialog())
+                {
+                    dlg.FullOpen = true;
+                    dlg.Color = colVal;
+                    if (dlg.ShowDialog(f) != DialogResult.OK) return;
+                    colVal = dlg.Color;
+                    SetSwatch(colBtn, colVal);
+                    prev.Invalidate();
+                }
+            };
+
+            prev.Paint += (a, b) =>
+            {
+                var g = b.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                g.Clear(Color.FromArgb(18, 18, 18));
+                // 底纹，方便看清浅色字/深色字
+                using (var band = new SolidBrush(Color.FromArgb(48, 48, 48)))
+                    g.FillRectangle(band, 0, prev.Height / 2, prev.Width, prev.Height / 2);
+                string sample = "嫌疑车辆正沿滨海大道向北逃窜";
+                // 预览按真实字号的三分之二画，窗口塞得下又看得出大小差别
+                float fs = Math.Max(11, sizeVal * 0.66f) * s;
+                using (var fp = new Font("Microsoft YaHei UI", fs, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var tb = new SolidBrush(colVal))
+                using (var shb = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
+                {
+                    var sf2 = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+                    var r = new RectangleF(8, 0, prev.Width - 16, prev.Height);
+                    g.DrawString(sample, fp, shb, new RectangleF(r.X, r.Y + 2f, r.Width, r.Height), sf2);
+                    g.DrawString(sample, fp, tb, r, sf2);
+                }
+            };
+
+            var okBtn = new Button { Text = "确定", Left = 386, Top = 352, Width = 116, Height = 30 };
+            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 352, Width = 116, Height = 30 };
+            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 352, Width = 120, Height = 30 };
+            resetBtn2.Click += (a, b) =>
+            {
+                sizeVal = 27; colVal = Color.FromArgb(250, 250, 250);
+                sideVal = "center"; sxVal = 0; syVal = 0;
+                sizeBox.Value = 27; SetSwatch(colBtn, colVal);
+                sideL2.Checked = false; sideC2.Checked = true; sideR2.Checked = false;
+                barX.Value = 0; barY.Value = 0;
+                valX.Text = ShiftWordX(0); valY.Text = ShiftWordY(0);
+                prev.Invalidate();
+            };
+            okBtn.Click += (a, b) => { f.DialogResult = DialogResult.OK; };
+            cancelBtn.Click += (a, b) => { f.DialogResult = DialogResult.Cancel; };
+            f.Controls.Add(okBtn); f.Controls.Add(cancelBtn); f.Controls.Add(resetBtn2);
+            f.AcceptButton = okBtn;
+            f.CancelButton = cancelBtn;
+            ScaleAll(f, s);
+            f.ClientSize = new Size((int)(520 * s), (int)(396 * s));
+
+            if (f.ShowDialog(this) != DialogResult.OK) return;
+        }
+
+        Style.PoliceExtraSize = sizeVal;
+        Style.PoliceExtraColor = colVal;
+        Style.PoliceExtraSide = sideVal;
+        Style.PoliceExtraShiftX = sxVal;
+        Style.PoliceExtraShiftY = syVal;
+        // 点了确定就是要看这条：顺手把开关打开
+        loading = true;
+        policeExtra.Checked = true;
+        loading = false;
+        Style.PoliceExtra = true;
+        Style.Raise();
+    }
+
     static void ScaleAll(Control parent, float s)
     {
         foreach (Control c in parent.Controls)
@@ -3867,7 +4152,7 @@ class SettingsForm : Form
         subPosBtn.Text = subPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         polPosBtn.Text = polPosOpen ? "位置微调 ▴" : "位置微调 ▾";
         musPosBtn.Text = musPosOpen ? "位置微调 ▴" : "位置微调 ▾";
-        int gsH = subPosOpen ? 200 : 136, gmH = musPosOpen ? 200 : 136, gpH = polPosOpen ? 200 : 124, gbH = 92;
+        int gsH = subPosOpen ? 200 : 136, gmH = musPosOpen ? 200 : 136, gpH = polPosOpen ? 232 : 168, gbH = 92;
         gsBox.Height = (int)(gsH * k);
         gmBox.Top = (int)((12 + gsH + 8) * k);
         gmBox.Height = (int)(gmH * k);
@@ -3928,6 +4213,8 @@ class SettingsForm : Form
             brNpc.Checked = Style.BrNpc;
             brPolice.Checked = Style.PoliceOn;
             brMusic.Checked = Style.MusicOn;
+            policeExtra.Checked = Style.PoliceExtra;
+            
             musOn.Checked = Style.MusicOn;
             musEn.Checked = Style.MusicEn;
             musSize.Value = Clamp(musSize, Style.MusicSize);
@@ -4017,6 +4304,10 @@ class SettingsForm : Form
         brRadio.Checked = true; brNpc.Checked = true; brPolice.Checked = true; brMusic.Checked = true;
         Style.PoliceOn = true; Style.PoliceSize = 16; Style.PolicePos = "left";
         policeOn.Checked = true; policeSize.Value = 16; polSideVal = "left"; polSideL.Checked = true; polSideR.Checked = false;
+        Style.PoliceExtra = false;
+        Style.PoliceExtraSize = 30; Style.PoliceExtraColor = Color.FromArgb(250, 250, 250);
+        Style.PoliceExtraSide = "center"; Style.PoliceExtraShiftX = 0; Style.PoliceExtraShiftY = 0;
+        policeExtra.Checked = false;
         Style.SubSide = "center"; subSideL.Checked = false; subSideR.Checked = false;
         Style.SubShiftX = 0; Style.SubShiftY = 0; Style.PoliceShiftX = 0; Style.PoliceShiftY = -30;
         Style.AutoScale = true; autoScale.Checked = true;
@@ -4063,6 +4354,8 @@ class SettingsForm : Form
             Style.CheckLibs = checkLibs.Checked;
             Style.PoliceSize = (int)policeSize.Value;
             Style.PolicePos = polSideVal;
+            Style.PoliceExtra = policeExtra.Checked;
+            
             Style.SubSide = subSideL.Checked ? "left" : (subSideR.Checked ? "right" : "center");
             Style.SubShiftX = subShiftX.Value;
             Style.SubShiftY = subShiftY.Value;
@@ -4307,6 +4600,13 @@ static class Program
         ini["br_npc"] = Style.BrNpc ? "on" : "off";
         ini["police_size"] = Style.PoliceSize.ToString(CultureInfo.InvariantCulture);
         ini["police_side"] = Style.PolicePos;
+        ini["police_extra"] = Style.PoliceExtra ? "on" : "off";
+        
+        ini["police_extra_size"] = Style.PoliceExtraSize.ToString(CultureInfo.InvariantCulture);
+        ini["police_extra_color"] = Style.ToHex(Style.PoliceExtraColor);
+        ini["police_extra_side"] = Style.PoliceExtraSide;
+        ini["police_extra_shift_x"] = Style.PoliceExtraShiftX.ToString(CultureInfo.InvariantCulture);
+        ini["police_extra_shift_y"] = Style.PoliceExtraShiftY.ToString(CultureInfo.InvariantCulture);
         ini["sub_side"] = Style.SubSide;
         ini["sub_shift_x"] = Style.SubShiftX.ToString(CultureInfo.InvariantCulture);
         ini["sub_shift_y"] = Style.SubShiftY.ToString(CultureInfo.InvariantCulture);
@@ -4391,6 +4691,7 @@ static class Program
         bool dump = false;
         bool openSettingsOnStart = false;
         bool musicTest = false;
+        bool policeTest = false;
         foreach (var a in args)
         {
             if (a == "--console") hud = false;
@@ -4400,6 +4701,7 @@ static class Program
             else if (a == "--demo") { hud = true; demo = true; Hud.Tint = true; }
             else if (a == "--settings") { hud = true; openSettingsOnStart = true; }
             else if (a == "--musictest") { hud = true; musicTest = true; }
+            else if (a == "--poltest") { hud = true; policeTest = true; }
             else if (a == "--version")
             {
                 Console.WriteLine("GtaSub " + Ver);
@@ -4410,7 +4712,7 @@ static class Program
         string dir = AppDomain.CurrentDomain.BaseDirectory;
         string iniPath = Path.Combine(dir, "GtaSub.ini");
         // 同一份 GtaSub 只允许跑一个：两个实例会抢同一个回环设备，字幕会错乱
-        if (hud && !demo && !musicTest)
+        if (hud && !demo && !musicTest && !policeTest)
         {
             string tag = Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetFullPath(dir)))
                 .Replace('/', '_').Replace('+', '-').Replace('=', ' ');
@@ -4473,6 +4775,14 @@ static class Program
         Style.BrNpc = Get(ini, "br_npc", "on") != "off";
         try { Style.PoliceSize = int.Parse(Get(ini, "police_size", "16"), CultureInfo.InvariantCulture); } catch { Style.PoliceSize = 16; }
         Style.PolicePos = Get(ini, "police_side", "left");
+        Style.PoliceExtra = Get(ini, "police_extra", "off") == "on";
+        
+        try { Style.PoliceExtraSize = int.Parse(Get(ini, "police_extra_size", "30"), CultureInfo.InvariantCulture); } catch { Style.PoliceExtraSize = 30; }
+        Style.PoliceExtraColor = Style.Parse(Get(ini, "police_extra_color", "#FAFAFA"), Color.FromArgb(250, 250, 250));
+        Style.PoliceExtraSide = Get(ini, "police_extra_side", "center");
+        if (Style.PoliceExtraSide != "left" && Style.PoliceExtraSide != "right") Style.PoliceExtraSide = "center";
+        try { Style.PoliceExtraShiftX = int.Parse(Get(ini, "police_extra_shift_x", "0"), CultureInfo.InvariantCulture); } catch { Style.PoliceExtraShiftX = 0; }
+        try { Style.PoliceExtraShiftY = int.Parse(Get(ini, "police_extra_shift_y", "0"), CultureInfo.InvariantCulture); } catch { Style.PoliceExtraShiftY = 0; }
         Style.SubSide = Get(ini, "sub_side", "center");
         if (Style.SubSide != "left" && Style.SubSide != "right") Style.SubSide = "center";
         try { Style.SubShiftX = int.Parse(Get(ini, "sub_shift_x", "0"), CultureInfo.InvariantCulture); } catch { Style.SubShiftX = 0; }
@@ -4579,6 +4889,7 @@ static class Program
         Worker worker = null;
         Hud h = null;
         Hud ph = null;
+            Hud xph = null;   // 警用普通字幕条（第三条，可选）
         MusicHud mh = null;
 
         // 采集 + 引擎按需启停：跟随游戏时游戏起来才启动，游戏关掉就停
@@ -4614,6 +4925,7 @@ static class Program
 
             var hudRef = h;
             var polRef = ph;
+            var xpolRef = xph;
             if (hudRef != null)
             {
                 w.OnCaption += (src, tr, until, spk, kind, chans) =>
@@ -4636,6 +4948,9 @@ static class Program
                             {
                                 string ps = pol.Source, pt = pol.Trans;
                                 try { polRef.BeginInvoke((Action)(() => polRef.ShowCaption(ps, pt, pu, pl))); } catch { }
+                                // 额外那条普通字幕条：同一句再画一遍，跟牌匾同时存在
+                                if (xpolRef != null && Style.PoliceExtra)
+                                    try { xpolRef.BeginInvoke((Action)(() => xpolRef.ShowCaption(ps, pt, pu, pl))); } catch { }
                             }
                             if (other == null) return;      // 只有警情：主字幕条保持原样
                             src = other.Source; tr = other.Trans; until = other.Until;
@@ -4649,6 +4964,8 @@ static class Program
                         {
                             string pl2 = (spk ?? "").Length > 0 ? spk : "警用电台";
                             try { polRef.BeginInvoke((Action)(() => polRef.ShowCaption(src, tr, until, pl2))); } catch { }
+                            if (xpolRef != null && Style.PoliceExtra)
+                                try { xpolRef.BeginInvoke((Action)(() => xpolRef.ShowCaption(src, tr, until, pl2))); } catch { }
                         }
                         return;
                     }
@@ -4797,20 +5114,25 @@ static class Program
             Win32.FreeConsole();
             h = new Hud(fontSize, pos);
             ph = new Hud(fontSize, pos, true);
+            xph = new Hud(fontSize, pos, 2);
             mh = new MusicHud();
-            if (!Style.CaptionsOn) { try { h.SetVisible(false); ph.SetVisible(false); } catch { } }
-            if (!Style.PoliceOn) { try { ph.SetVisible(false); } catch { } }
+            if (!Style.CaptionsOn) { try { h.SetVisible(false); ph.SetVisible(false); xph.SetVisible(false); } catch { } }
+            if (!Style.PoliceOn) { try { ph.SetVisible(false); } catch { }
+                try { xph.SetVisible(false); } catch { } }
+            if (!Style.PoliceExtra) { try { xph.SetVisible(false); } catch { } }
             // 游戏不在时把 HUD 整块收起来（透明窗口不发光也不拦鼠标，但没必要留着）
             Action hideHud = () =>
             {
                 try { h.SetVisible(false); } catch { }
                 try { ph.SetVisible(false); } catch { }
+                try { xph.SetVisible(false); } catch { }
                 try { mh.PanelVisible = false; } catch { }
             };
             Action showHud = () =>
             {
                 try { h.SetVisible(Style.CaptionsOn); } catch { }
                 try { ph.SetVisible(Style.CaptionsOn); } catch { }
+                try { xph.SetVisible(Style.CaptionsOn && Style.PoliceOn && Style.PoliceExtra); } catch { }
                 try { mh.PanelVisible = Style.MusicOn; } catch { }
             };
             var settings = new SettingsForm();
@@ -4859,6 +5181,7 @@ static class Program
                 {
                     if (h != null) { h.SetVisible(Style.CaptionsOn); h.ApplyStyle(); }
                     if (ph != null) { ph.SetVisible(Style.CaptionsOn && Style.PoliceOn); ph.ApplyStyle(); }
+                    if (xph != null) { xph.SetVisible(Style.CaptionsOn && Style.PoliceOn && Style.PoliceExtra); xph.ApplyStyle(); }
                     if (mh != null) mh.ApplyStyle();
                     if (!Style.AutoGame) { try { showHud(); } catch { } }   // 切到常驻时把 HUD 放出来
                     SaveIni(iniPath, ini);
@@ -4875,6 +5198,7 @@ static class Program
                         Hud.Log("display changed -> reapply scale " + Style.K().ToString("F2"));
                         if (h != null) h.ApplyStyle();
                         if (ph != null) ph.ApplyStyle();
+                        if (xph != null) xph.ApplyStyle();
                         if (mh != null) mh.ApplyStyle();
                     }
                     catch { }
@@ -4917,7 +5241,7 @@ static class Program
                 try { h.ShowCaption("", "跟随游戏：" + (Style.AutoGame ? "开" : "关"), Worker.NowUs() + 2500000); } catch { }
             };
             var timer = new System.Windows.Forms.Timer { Interval = 100 };
-            timer.Tick += (s, e) => { h.Tick(); if (ph != null) ph.Tick(); };
+            timer.Tick += (s, e) => { h.Tick(); if (ph != null) ph.Tick(); if (xph != null) xph.Tick(); };
             timer.Start();
             if (dump) Hud.DumpNext = true;
             if (musicTest)
@@ -4977,7 +5301,30 @@ static class Program
                 DumpMusicSoon(mh);
             }
 
-            bool demoMode = demo;
+            if (policeTest)
+            {
+                // 警用字幕自测：牌匾落 police-dump.png，额外普通条落 police-extra.png
+                xph.SetVisible(true);
+                xph.ShowCaption("Suspect vehicle heading north on Bayside Avenue. All nearby units set up a roadblock.",
+                                "各单位注意，嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截。",
+                                Worker.NowUs() + 60000000, "调度中心");
+                xph.ApplyStyle();
+                Hud.DumpNextPolice = true;
+                xph.ShowCaption("Suspect vehicle heading north on Bayside Avenue. All nearby units set up a roadblock!",
+                                "各单位注意，嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截！",
+                                Worker.NowUs() + 60000000, "调度中心");
+
+                ph.ShowCaption("Suspect vehicle heading north on Bayside Avenue. All nearby units set up a roadblock.",
+                               "各单位注意，嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截。",
+                               Worker.NowUs() + 60000000, "调度中心");
+                ph.ApplyStyle();
+                Hud.DumpNextPolice = true;
+                ph.ShowCaption("Suspect vehicle heading north on Bayside Avenue. All nearby units set up a roadblock!",
+                               "各单位注意，嫌疑车辆正沿滨海大道向北逃窜，请就近单位设卡拦截！",
+                               Worker.NowUs() + 60000000, "调度中心");
+            }
+
+            bool demoMode = demo || policeTest;
             bool seenGame = false;
             int absentSec = 0;
             long lastTryUs = 0;
@@ -4988,7 +5335,7 @@ static class Program
             {
                 if (demoMode || !Style.AutoGame)
                 {
-                    if (worker == null) startEngine();
+                    if (worker == null && !policeTest) startEngine();   // poltest 只画样例，不起引擎
                     return;
                 }
 
