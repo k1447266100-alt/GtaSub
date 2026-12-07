@@ -1025,6 +1025,8 @@ class Hud : Form
         if ((want & 2) != 0 && PoliceHud != null)
         {
             PoliceHud.PreviewForce = true;
+            // 卡片位置随“追捕状态卡”的高度走，预览里必须带上状态卡，不然看到的不是真实高度
+            try { PoliceHud.EnterDemoStatus(); } catch { }
             try { PoliceHud.SetVisible(true); PoliceHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
         }
         if ((want & 4) != 0 && PoliceExtraHud != null)
@@ -1035,7 +1037,7 @@ class Hud : Form
         if ((want & 1) == 0 && m != null)
         { m.PreviewForce = false; try { m.ShowCaption("", "", 0); } catch { } }
         if ((want & 2) == 0 && PoliceHud != null)
-        { PoliceHud.PreviewForce = false; try { PoliceHud.ShowCaption("", "", 0); } catch { } }
+        { PoliceHud.PreviewForce = false; try { PoliceHud.ClearDemoStatus(); } catch { } try { PoliceHud.ShowCaption("", "", 0); } catch { } }
         if ((want & 4) == 0 && PoliceExtraHud != null)
         { PoliceExtraHud.PreviewForce = false; try { PoliceExtraHud.ShowCaption("", "", 0); } catch { } }
         previewMask = want;
@@ -1073,6 +1075,7 @@ class Hud : Form
         if ((previewMask & 2) != 0 && PoliceHud != null)
         {
             PoliceHud.PreviewForce = true;
+            try { PoliceHud.EnterDemoStatus(); } catch { }   // 假状态卡每刷新一次续命，别 30 秒后自动退场
             try { PoliceHud.SetVisible(true); PoliceHud.ShowCaption(PreviewPolEn, PreviewPolZh, until, "调度中心"); } catch { }
         }
         if ((previewMask & 4) != 0 && PoliceExtraHud != null)
@@ -1766,6 +1769,47 @@ class Hud : Form
 
     // ---------- 警情状态卡（原生 PoliceChannelOverlay 的 statusCard） ----------
     Dictionary<string, object> policeStatus;
+    // 预览用的假警情快照：调卡片位置时得把“追捕状态卡”也画出来，否则看不出整块多高
+    Dictionary<string, object> demoPrevStatus;
+    long demoPrevChangeUs;
+    public bool DemoStatusOn;
+
+    static Dictionary<string, object> DemoStatus()
+    {
+        var st = new Dictionary<string, object>();
+        var ws = new Dictionary<string, object>(); ws["state"] = "pursuit"; st["wantedStyle"] = ws;
+        var vis = new Dictionary<string, object>(); vis["state"] = "visual"; vis["updatedAt"] = "demo"; st["visual"] = vis;
+        var sea = new Dictionary<string, object>(); sea["state"] = "active"; st["search"] = sea;
+        var loc = new Dictionary<string, object>(); loc["place"] = "滨海大道 1200 号"; loc["direction"] = "向北"; st["location"] = loc;
+        var mob = new Dictionary<string, object>(); mob["description"] = "轿车"; mob["colorLabel"] = "黑色"; st["mobility"] = mob;
+        var sus = new Dictionary<string, object>(); sus["label"] = "2 名嫌犯"; st["suspects"] = sus;
+        var app = new Dictionary<string, object>(); app["description"] = "男性 · 中等身材"; st["appearance"] = app;
+        return st;
+    }
+
+    public void EnterDemoStatus()
+    {
+        if (!DemoStatusOn)
+        {
+            demoPrevStatus = policeStatus;
+            demoPrevChangeUs = lastPoliceChangeUs;
+            DemoStatusOn = true;
+        }
+        policeStatus = DemoStatus();
+        lastPoliceChangeUs = Worker.NowUs();
+        policeLostUs = 0;
+        statusSeenUs = Worker.NowUs();
+    }
+
+    public void ClearDemoStatus()
+    {
+        if (!DemoStatusOn) return;
+        DemoStatusOn = false;
+        policeStatus = demoPrevStatus;
+        lastPoliceChangeUs = demoPrevChangeUs;
+        demoPrevStatus = null;
+        demoPrevChangeUs = 0;
+    }
     long policeLostUs;      // worker 下发 null 的时刻；0 = 当前有有效状态
     long standDownUs;       // 首次看到"全体撤退"的时刻；显示 8 秒后收卡
     long statusSeenUs;      // 当前这份警情快照的到达时刻（本地时钟）
