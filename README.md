@@ -46,7 +46,7 @@ GtaSub 自己不携带引擎和字幕库，它们来自 Veyra 官方 Release。�
 > 现在 Release 里的包已经用标准 zip 重打，资源管理器可以直接打开。手上如果还是旧包，用 7-Zip 或 WinRAR 解压即可。
 | 包 | 内容 | 体积 | 必装 | 下载 |
 | --- | --- | --- | --- | --- |
-| `GtaSub_v1.5.6.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~327 KB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_v1.5.6.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~329 KB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
 | `GtaSub_Engine.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 97.6 MB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
 | `GameSub_Lib_radio.zip` | 电台、新闻、播客字幕库 | 35.5 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
 | `GameSub_Lib_music.zip` | 音乐歌词库 | 49.2 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
