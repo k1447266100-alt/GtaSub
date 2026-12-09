@@ -1,4 +1,4 @@
-# 模块化打包：只把「这次变了的那一块」打成 zip 发出去
+﻿# 模块化打包：只把「这次变了的那一块」打成 zip 发出去
 #
 #   .\打包模块.ps1 -Module core            程序本体（exe + ini + 说明 + 源码），约 100 KB
 #   .\打包模块.ps1 -Module app             引擎代码（app / ui / resources.json / engine.json），约 1 MB

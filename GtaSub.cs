@@ -5397,6 +5397,14 @@ class MusicHud : Form
         }
     }
 
+    // 一句歌词拿来比较用的文本：有译文用译文，没有就用原句
+    static string CueZh(MusicCue c)
+    {
+        if (c == null) return "";
+        string s = c.Translation.Length > 0 ? c.Translation : c.Original;
+        return (s ?? "").Trim();
+    }
+
     public void ForceRender() { Render(); }
 
     void Tick()
@@ -5549,6 +5557,11 @@ class MusicHud : Form
         MusicCue prev = k > 0 ? cur.Cues[k - 1] : null;
         MusicCue curc = k >= 0 ? cur.Cues[k] : null;
         MusicCue next = (k >= 0 && k + 1 < cur.Cues.Count) ? cur.Cues[k + 1] : null;
+        // 字幕库里有不少曲子整首只有两三句实词：同一句「我确定」会在 97s、129s 各出现一次，
+        // 屏上就并排两条一模一样的字，看着像歌词对不上。上/下句和本句同文就不画；
+        // 下句离本句超过 12 秒也别提前预告（那是几十秒后的另一句，不是这一句的下一句）。
+        if (prev != null && curc != null && CueZh(prev) == CueZh(curc)) prev = null;
+        if (next != null && curc != null && (CueZh(next) == CueZh(curc) || next.Start - curc.End > 12.0)) next = null;
         MusicCue held = null;   // 间奏时把刚唱完的那句留在原位，别让中间空出来
         if (k < 0)
         {
@@ -9776,6 +9789,11 @@ static class Program
         try { all = Process.GetProcesses(); } catch { return false; }
         // 名单放宽以后最容易误伤的就是自己（进程名里也带 gta），先把自己排掉
         int selfId = Process.GetCurrentProcess().Id;
+        // 还有自己这套目录下的常驻进程：引擎的 python 一直开着，GtaSub 要是装在
+        // D:\Games\GTA6\GtaSub 这种路径里，它的路径天然含 gta6，会被下面「按目录匹配」
+        // 当成游戏本体，于是游戏关了 GameRunning 还永远为 true，跟随/退出全失效
+        string selfRoot = "";
+        try { selfRoot = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'); } catch { }
         foreach (var p in all)
         {
             try
@@ -9784,11 +9802,14 @@ static class Program
                 string n = p.ProcessName;
                 string path = "";
                 try { path = p.MainModule.FileName; } catch { }
+                if (path.Length > 0 && selfRoot.Length > 0
+                    && path.StartsWith(selfRoot + "\\", StringComparison.OrdinalIgnoreCase)) continue;   // 自己这套目录里的东西，一律不算游戏
+                bool scriptHost = IsScriptHost(n);   // python.exe 这类宿主永远不是游戏本体
                 foreach (var cand in names)
                 {
                     if (NameHit(n, cand)) { Style.GameHwnd = SafeHwnd(p); NoteGameHit(n); return true; }
                     // 有些启动器 exe 名是随机串（jaxe / 各站私有组），改按所在目录匹配一次
-                    if (path.Length > 0 && NameHit(path, cand) && cand.Length >= 4) { Style.GameHwnd = SafeHwnd(p); NoteGameHit(n); return true; }
+                    if (!scriptHost && path.Length > 0 && NameHit(path, cand) && cand.Length >= 4) { Style.GameHwnd = SafeHwnd(p); NoteGameHit(n); return true; }
                 }
                 string title = p.MainWindowTitle;
                 if (!string.IsNullOrEmpty(title) && titles.Count > 0 && !IsDeskApp(n) && IsBigWindow(p.MainWindowHandle))
@@ -9812,6 +9833,15 @@ static class Program
     static IntPtr SafeHwnd(Process p)
     {
         try { return p.MainWindowHandle; } catch { return IntPtr.Zero; }
+    }
+
+    // 解释器/脚本宿主：路径里就算带 GTA6 也不是游戏本体（引擎的 python 常年挂着）
+    static bool IsScriptHost(string n)
+    {
+        if (string.IsNullOrEmpty(n)) return false;
+        n = n.ToLowerInvariant();
+        return n == "python" || n == "pythonw" || n == "py" || n == "pyw"
+            || n == "wscript" || n == "cscript";
     }
 
     // 名单项可以是纯名字（子串命中）、带 * 的通配，或完整文件名
