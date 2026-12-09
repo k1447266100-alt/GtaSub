@@ -1,4 +1,4 @@
-# 模块化打包：只把「这次变了的那一块」打成 zip 发出去
+﻿# 模块化打包：只把「这次变了的那一块」打成 zip 发出去
 #
 #   .\打包模块.ps1 -Module core            程序本体（exe + ini + 说明 + 源码），约 100 KB
 #   .\打包模块.ps1 -Module app             引擎代码（app / ui / resources.json / engine.json），约 1 MB
@@ -31,6 +31,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.IO.Compression.FileSystem   # 用 .NET 打包：条目名 UTF-8、不带 './' 前缀，Windows 资源管理器才能正常打开
 $stamp = (Get-Date).ToString("yyyyMMdd")
 
 if (-not $Ver) {
@@ -48,8 +49,9 @@ function Pack([string]$srcPath, [string]$zipPath, [string]$note) {
     if ($DryRun) { Write-Host "  (DryRun，未执行)"; return }
     $parent = Split-Path $srcPath -Parent
     $leaf = Split-Path $srcPath -Leaf
-    tar.exe -a -c -f $zipPath -C $parent $leaf
-    if ($LASTEXITCODE -ne 0) { throw "打包失败: $srcPath" }
+    # 不要用 tar.exe -a：它写出的 zip 条目是 './xxx' 且文件名按 GBK 存，资源管理器会显示空包
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($srcPath, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
     $mb = (Get-Item -LiteralPath $zipPath).Length / 1MB
     Write-Host ("  完成 {0:N1} MB  {1}" -f $mb, $zipPath) -ForegroundColor Green
 }
@@ -67,8 +69,8 @@ switch ($Module) {
         if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
         Write-Host ("打包 {0}  ←  主程序 {1}" -f (Split-Path $zipPath -Leaf), $Ver)
         if (-not $DryRun) {
-            tar.exe -a -c -f $zipPath -C $stage .
-            if ($LASTEXITCODE -ne 0) { throw "打包失败: $stage" }
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
             Write-Host ("  完成 {0:N1} KB  {1}" -f ((Get-Item -LiteralPath $zipPath).Length / 1KB), $zipPath) -ForegroundColor Green
         } else { Write-Host "  (DryRun，未执行)" }
     }

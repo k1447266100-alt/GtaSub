@@ -1,4 +1,4 @@
-# GtaSub
+﻿# GtaSub
 
 给 **PC 版 GTA VI** 用的**中文歌词 / 电台字幕外挂**。不绑定某个启动器或移植层——larp、CNF、foxhound、darner 这类都能用，官方启动器也行，只要游戏在 PC 上跑得起来、引擎能抓到它的音频。
 
@@ -42,18 +42,20 @@ GtaSub 自己不携带引擎和字幕库，它们来自 Veyra 官方 Release。�
 
 最快的方式：[docs/下载说明.txt](docs/下载说明.txt) 里有目录树和最小安装组合，[docs/SHA256SUMS.txt](docs/SHA256SUMS.txt) 可以直接对着核哈希。
 
+> **下载的 zip 解压出来是空的？** 那是 2026-12-09 之前的旧包（用 tar 打的，条目名是 `./` 开头的 GBK 编码，Windows 资源管理器读不了）。
+> 现在 Release 里的包已经用标准 zip 重打，资源管理器可以直接打开。手上如果还是旧包，用 7-Zip 或 WinRAR 解压即可。
 | 包 | 内容 | 体积 | 必装 | 下载 |
 | --- | --- | --- | --- | --- |
-| `GtaSub_v1.4.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~210 KB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GtaSub_引擎包.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 95.4 MB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_库_radio.zip` | 电台、新闻、播客字幕库 | 60.6 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_库_music.zip` | 音乐歌词库 | 70.5 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_库_npc.zip` | 路人闲聊、电话通话库 | 168.9 MB | 可选 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_库_police.zip` | 警用频道库 | 3.12 GB | 可选 | [网盘](https://pan.baidu.com/s/1uiTvqkgPl-2NcUTy-6J3rA?pwd=9qgw) |
+| `GtaSub_v1.5.6.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~325 KB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_Engine.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 97.6 MB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_Lib_radio.zip` | 电台、新闻、播客字幕库 | 35.5 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_Lib_music.zip` | 音乐歌词库 | 49.2 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_Lib_npc.zip` | 路人闲聊、电话通话库 | 79.2 MB | 可选 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_Lib_police.zip` | 警用频道库 | 3.12 GB | 可选 | [网盘](https://pan.baidu.com/s/1uiTvqkgPl-2NcUTy-6J3rA?pwd=9qgw) |
 
 四个库可以只下其中几个：缺哪一路就少哪一路字幕，其余照常工作；启动时会提示缺哪几个文件。
 
-`GameSub_库_police.zip` 超过 GitHub Release 单文件 2 GB 的上限，只能走网盘。它也是内存占用的大头：四库齐全时引擎私有内存约 1 GB，只装 radio + music 约 160 MB。
+`GameSub_Lib_police.zip` 超过 GitHub Release 单文件 2 GB 的上限，只能走网盘。它也是内存占用的大头：四库齐全时引擎私有内存约 1 GB，只装 radio + music 约 160 MB。
 
 每个包对应的 SHA-256 写在 Release 说明里，下完可以自己核一下。
 
