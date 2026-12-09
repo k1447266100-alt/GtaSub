@@ -1,12 +1,12 @@
-﻿GtaSub v1.5.6 下载说明
+GtaSub v1.5.8 下载说明
 ====================
 
 一共 6 个文件，按需要下，下完放成这样就能用：
 
     GtaSub\
-    ├─ GtaSub.exe          ← 来自 GtaSub_v1.5.6.zip
+    ├─ GtaSub.exe          ← 来自 GtaSub_v1.5.8.zip
     ├─ GtaSub.ini          ← 同上
-    └─ GameSub\            ← 来自 GtaSub_Engine.zip
+    └─ GameSub\            ← 来自 GtaSub_Engine_1.5.8.zip
        ├─ app\ libs\ runtime\ ui\
        ├─ resources.json
        ├─ radio\           ← 来自 GameSub_Lib_radio.zip
@@ -14,7 +14,7 @@
        ├─ npc\             ← 来自 GameSub_Lib_npc.zip
        └─ police\          ← 来自 GameSub_Lib_police.zip
 
-必须先下的两个：GtaSub_v1.5.6.zip（主程序）、GtaSub_Engine.zip（引擎）。
+必须先下的两个：GtaSub_v1.5.8.zip（主程序）、GtaSub_Engine_1.5.8.zip（引擎）。
 没有引擎只有主程序，启动会提示找不到 GameSub。
 
 字幕库可以只下其中几路，缺哪路就少哪路字幕，其余照常工作：
@@ -43,7 +43,7 @@ GitHub 直连慢、或者下载到一半断了，就用这个。
 ----
 SHA256SUMS.txt 里是每个文件的哈希，PowerShell 里算：
 
-    Get-FileHash .\GtaSub_Engine.zip -Algorithm SHA256
+    Get-FileHash .\GtaSub_Engine_1.5.8.zip -Algorithm SHA256
 
 对不上说明下载没下全，重下这一个就行。
 

@@ -1,26 +1,32 @@
-﻿# GtaSub
+# GtaSub
 
 给 **PC 版 GTA VI** 用的**中文歌词 / 电台字幕外挂**。不绑定某个启动器或移植层——larp、CNF、foxhound、darner 这类都能用，官方启动器也行，只要游戏在 PC 上跑得起来、引擎能抓到它的音频。
 
 游戏音频引擎里那条收音机、车载电台、商店音乐、路人闲聊、警用频道的声轨，被 [Veyra 本地化引擎（GameSub）](https://github.com/liusihang/Veyra-LocalizationPlus) 识别后，GtaSub 把中文字幕按游戏 HUD 的样子画在屏幕上：按当前播放位置走行、双语上下排、卡拉 OK 式逐句高亮。
 
-当前版本 **v1.5.6**。
+当前版本 **v1.5.8**。
 
-### 最近更新（v1.5.5 → v1.5.6）
+### 最近更新（v1.5.7 → v1.5.8）
 
-- **到期兜底**：引擎不给 `valid_until` 时，字幕按字数估时（最短 2 秒、最长 8 秒），歌词 12 秒没有新快照即收掉，不再「一句挂到天荒地老」
-- **Shift+F7 现在真的清屏**：关字幕会把每条字幕的文本清空、连歌词面板一起收，不再只翻一个显示开关（歌词单独开关仍是 F9）
-- 退出自由布局（Shift+F5）后字幕不显示、路人车道左上角残留一像素框选点，两个都修了
-- 多声道（杜比 / 空间音效）采集可选「智能下混」或「原样多声道」，对应 ini 的 `downmix=on / off`；听感上结果不稳就切 `off`
-- 英文字幕行重做：跟中文行同一锚点、过长自动压字号，不再两行各飘各的
-- 警情卡片、警用副条、歌词面板支持自定义位置与缩放，拖完自动写回 ini
+- **版本号 1.5.8**：引擎里那个试验性的「工作集交还」开关已整段删除（它会把整个 Python 堆换进页面文件，进游戏第一次识别要真读盘，会卡一下）；性能与内存的正经优化都在，一个没少
+- **字幕跟着游戏走屏**：游戏开在副屏时字幕自动贴到那一块屏，字号按那块屏的分辨率换算；ini 里 `screen=auto / primary / 1 / 2` 可钉死
+- **CPU 大降**：引擎四路识别共用一次分析，前端 10.8 → 4.0 ms/tick（-63%），命中率不变
+- **内存大降**：police 库改懒加载目录（堆 653 MB → 1.7 MB）；numpy/BLAS 线程池钉成 1（每个 python 进程私有 1035 MB → 70 MB）
+- **路人闲聊漏句**：放宽短句的投票门槛 + 整窗证据门槛 + 同组顺序预测补句，回放承认数 41 → 84 / 114
+- **同一句话前缀颜色乱跳**：色号改按「场景 + 角色」稳定计算（`npc/speaker_keys.json`），20 秒独白全程不变色
+- **引擎带版本标识**：`GameSub\engine-build.txt`，启动日志会打「构建 : …」，能一眼看出装的是不是旧引擎
+- **可选内存诊断**：`GameSub\` 下建个空的 `mem-trace.on`，引擎每 5 秒记一次内存、每分钟一次对象普查到 `mem-trace.log`
+- **警用卡片不再提前退场**：以前只按「状态有没有变」计时，播报还在继续、卡片也可能 50 秒被收；现在只要屏上还有警用字幕就一直续命，真静默 90 秒才退场
+- **跟随游戏 / 退出游戏修好**：game_process= 里误填常驻程序（浏览器、播放器）会让检测永远成立，两个开关一起失灵；现在这类进程名直接跳过，且每次命中/消失都写 hud-debug.log 的 [跟随] 行
+- **警用车道整条删除**：「多线」里单独给警电台北上的那条车道取消，警电台北上只走牌匾 + 额外普通字幕条，少一条要调的框
+- **旧警情会自动清空**：卡片连续 3 分钟没露过面，就把上一轮的警情档案（状态快照、见过的时间戳）一起丢掉，避免新一轮追捕先闪一遍旧信息
 
 ## 兼容性
 
 GtaSub 只做两件事：判断游戏在不在前台，以及把字幕画上去。它不碰游戏的渲染、存档和输入，所以跟用哪个启动器无关。
 
 - **默认认的进程名**：`gta6`、`gtavi`、`gtav`、`larp`、`cnf`、`foxhound`、`darner`
-- **认不出来就加**：ini 里 `game_process=` 逗号分隔，把你的启动器 exe 名追加进去即可
+- **认不出来就加**：ini 里 `game_process=` 逗号分隔，把你的启动器 exe 名追加进去即可。只写游戏/启动器本身，别写浏览器、播放器、编辑器（QQBrowser、chrome、potplayermini64 这类加了也不认：它们常驻，一写进去「跟随游戏」「退出游戏」就永远不会触发）
 - **兜底**：窗口标题含 `GTA VI` / `Grand Theft Auto VI` 也能认定
 - **前提**：GameSub 引擎得能采到游戏音频。引擎那边抓不到声，字幕自然是空的——这跟启动器无关，是音频通道的问题
 
@@ -46,8 +52,9 @@ GtaSub 自己不携带引擎和字幕库，它们来自 Veyra 官方 Release。�
 > 现在 Release 里的包已经用标准 zip 重打，资源管理器可以直接打开。手上如果还是旧包，用 7-Zip 或 WinRAR 解压即可。
 | 包 | 内容 | 体积 | 必装 | 下载 |
 | --- | --- | --- | --- | --- |
-| `GtaSub_v1.5.6.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~329 KB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GtaSub_Engine.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 97.6 MB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_v1.5.8.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~340 KB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_Engine_1.5.8.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 97.8 MB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_Engine_patch_1.5.8.zip` | 已有旧引擎的人只覆盖这一包（14 个 py + npc 两份 json + 构建标识） | 0.35 MB | 升级用 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
 | `GameSub_Lib_radio.zip` | 电台、新闻、播客字幕库 | 35.5 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
 | `GameSub_Lib_music.zip` | 音乐歌词库 | 49.2 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
 | `GameSub_Lib_npc.zip` | 路人闲聊、电话通话库 | 79.2 MB | 可选 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
