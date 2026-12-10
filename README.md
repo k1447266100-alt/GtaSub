@@ -4,9 +4,33 @@
 
 游戏音频引擎里那条收音机、车载电台、商店音乐、路人闲聊、警用频道的声轨，被 [Veyra 本地化引擎（GameSub）](https://github.com/liusihang/Veyra-LocalizationPlus) 识别后，GtaSub 把中文字幕按游戏 HUD 的样子画在屏幕上：按当前播放位置走行、双语上下排、卡拉 OK 式逐句高亮。
 
-当前版本 **v1.5.8**。
+当前版本 **v1.5.9**。
 
-### 最近更新（v1.5.7 → v1.5.8）
+### 最近更新（v1.5.8 → v1.5.9）
+
+- **版本号 1.5.9**：设置窗重排，字幕 / 歌词 / 卡片三块微调改成可折叠，新增「显示」「识别分支」两块
+- **五项英文字号分开**：主条 / 警用电台 / 警用副条 / 路人英文 / 歌词英文各一个字号，0 = 自动（中文的 68%，歌词 65%）；以前默认 0 是一个字都不画
+- **英文行单独调**：每一项有自己的描边、透明度、颜色，右键点色块恢复默认
+- **英文长句横向滚**：超长英文不压字号也不截断，在那一行中文的宽度内左右滚
+- **Shift+F11 英文总开关**：一次关掉所有英文行，勾回来各自的设置还在
+- **前缀拆成单独开关**：电台、路人各一个「显示前缀」；警用电台原来的「完整 / 简洁」并入同一个开关
+- **路人带编号**：可切字母（路人A / 路人B）或数字（路人1 / 路人2），也能整个关掉只留「路人：」；20 秒没新台词从 A 重来
+- **识别分支改名**：分支里的「路人 / 电话」统一叫「路人闲聊」，电话归在它里面
+- **字幕贴哪块屏**：新增「模式」——跟随游戏 / 记住位置；ini 里 `screen=auto|fixed`，老配置 primary/1/2/3 自动当「记住位置」
+- **跨屏不糊**：改成 Per-Monitor V2，拖到缩放比不同的显示器按那块屏重排，松开左键立即重绘
+- **托盘右键菜单**：设置、显示 / 隐藏字幕、歌词开关、英文行开关、多路演示、自由布局、退出都能直接点
+- **退出先确认**：会先问一句，采集和引擎一起停这件事写清楚
+- **关闭面板**：主界面的「关闭」只关面板、不退出程序，按钮已改名
+- **演示项写清快捷键**：「多路字幕演示（Shift+F6）」，不再单写 F6
+- **微调按钮改名**：每个按钮标清调的是哪个对象，不再两个都叫「微调」
+- **顶栏数字框露全**：展开时上沿不再被面板边缘切掉
+- **缺库弹窗重做**：缺件按「库名 / 要补哪个包 / 具体路径」分三行列，附目录现场判断（不存在 / 没有同名前缀文件 / 疑似多套一层）；新增「复制诊断信息」「打开引擎目录」；reset-audio.sqlite 单独说明它出自 2026.12.7 的 v2.1 四库增量、警察库包里没有
+- **系统版本不再报 6.2**：改读注册表，不再显示 Microsoft Windows NT 6.2.9200.0
+- **老引擎会被点出来**：`engine-build.txt` 没有版本标识的（12-06 那批），启动时直接建议换成新版引擎包
+- **警用支援单位补齐**：空中单位、水警、消防、拖车、谈判、鉴证、警犬、急救等一批单位名，卡片上不再出现空白徽标
+- **警情卡片漏显示**：有警情数据、卡片却没出来时自动补显示，并在日志留一行记录
+- **引擎 build 4**：适配警察库 v2.1（`police_metadata` / `police_sequence`），`resources.json` 增登记 `police_reset_audio`；live / multi / veyra_worker 若干修正
+- **库包与全量包**：四库重打（警察包带 `reset-audio.sqlite`、改用 deflate，音乐 70.6 → 48.1 MB、路人 168.9 → 78.1 MB）；新增 `GtaSub_1.5.9_全量.zip`
 
 - **版本号 1.5.8**：引擎里那个试验性的「工作集交还」开关已整段删除（它会把整个 Python 堆换进页面文件，进游戏第一次识别要真读盘，会卡一下）；性能与内存的正经优化都在，一个没少
 - **跟随/退出又修一处**：游戏名单按「路径包含」匹配时，装在 `D:\Games\GTA6\GtaSub` 这类目录里的 GtaSub 会把自家常驻引擎 `GameSub\runtime\python.exe` 认成游戏（路径里就有 gta6），于是游戏关了 `GameRunning()` 仍恒为真、永远不退。现在自己这套目录下的进程一律跳过，`python/pywscript` 这类脚本宿主也不再走路径匹配
@@ -53,12 +77,12 @@ GtaSub 自己不携带引擎和字幕库，它们来自 Veyra 官方 Release。�
 > 现在 Release 里的包已经用标准 zip 重打，资源管理器可以直接打开。手上如果还是旧包，用 7-Zip 或 WinRAR 解压即可。
 | 包 | 内容 | 体积 | 必装 | 下载 |
 | --- | --- | --- | --- | --- |
-| `GtaSub_v1.5.8.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~340 KB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GtaSub_Engine_1.5.8.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 97.8 MB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GtaSub_Engine_patch_1.5.8.zip` | 已有旧引擎的人只覆盖这一包（14 个 py + npc 两份 json + 构建标识） | 0.35 MB | 升级用 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_Lib_radio.zip` | 电台、新闻、播客字幕库 | 35.5 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_Lib_music.zip` | 音乐歌词库 | 49.2 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
-| `GameSub_Lib_npc.zip` | 路人闲聊、电话通话库 | 79.2 MB | 可选 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_v1.5.9.zip` | 主程序 exe、ini、说明、源码、更新脚本 | ~370 KB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_Engine_1.5.9.zip` | `GameSub\` 引擎本体（app / libs / runtime / ui） | 95.7 MB | 是 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GtaSub_Engine_patch_1.5.9.zip` | 已有旧引擎的人只覆盖这一包（17 个 py + npc 两份 json + 构建标识） | 0.38 MB | 升级用 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_Lib_radio.zip` | 电台、新闻、播客字幕库 | 34.5 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_Lib_music.zip` | 音乐歌词库 | 48.1 MB | 推荐 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
+| `GameSub_Lib_npc.zip` | 路人闲聊、电话通话库 | 78.1 MB | 可选 | [Releases](https://github.com/k1447266100-alt/GtaSub/releases) |
 | `GameSub_Lib_police.zip` | 警用频道库 | 3.12 GB | 可选 | [网盘](https://pan.baidu.com/s/1uiTvqkgPl-2NcUTy-6J3rA?pwd=9qgw) |
 
 四个库可以只下其中几个：缺哪一路就少哪一路字幕，其余照常工作；启动时会提示缺哪几个文件。

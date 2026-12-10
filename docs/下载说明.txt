@@ -1,59 +1,102 @@
-GtaSub v1.5.8 下载说明
-====================
+GtaSub 下载说明（2026-12-11 更新）
+================================================================================
 
-一共 6 个文件，按需要下，下完放成这样就能用：
+这一版是 1.5.9 版插件 + build 4 引擎。
+Release 里放的是主程序 1 个、引擎 2 个（全量 / 增量）、前三个库包；
+警察库（3.12 GB）和全量包（3.37 GB）超过 GitHub 单文件 2 GB 上限，放在网盘。
 
-    GtaSub\
-    ├─ GtaSub.exe          ← 来自 GtaSub_v1.5.8.zip
-    ├─ GtaSub.ini          ← 同上
-    └─ GameSub\            ← 来自 GtaSub_Engine_1.5.8.zip
-       ├─ app\ libs\ runtime\ ui\
-       ├─ resources.json
-       ├─ radio\           ← 来自 GameSub_Lib_radio.zip
-       ├─ music\           ← 来自 GameSub_Lib_music.zip
-       ├─ npc\             ← 来自 GameSub_Lib_npc.zip
-       └─ police\          ← 来自 GameSub_Lib_police.zip
-
-必须先下的两个：GtaSub_v1.5.8.zip（主程序）、GtaSub_Engine_1.5.8.zip（引擎）。
-没有引擎只有主程序，启动会提示找不到 GameSub。
-
-字幕库可以只下其中几路，缺哪路就少哪路字幕，其余照常工作：
-  radio  电台 / 新闻 / 播客          35.5 MB
-  music  音乐歌词                    49.2 MB
-  npc    路人闲聊 / 电话通话         79.2 MB
-  police 警用频道                    3.12 GB（内存大头，装它四库齐全约 1 GB 内存）
-
-只装 radio + music 的话，引擎内存大约 160 MB。
-
-解压方式
---------
-每个 zip 解开后都是一个文件夹（GameSub、radio、music……），直接拖进 GtaSub 目录，
-提示"是否合并/覆盖"就选是。不要解成 radio\radio\ 这种双层。
-
-如果双击 zip 打开是空的、或者提示无法解压：用 7-Zip / WinRAR 打开（2026-12-09 之前的旧包有这个问题，新包不会）。
+  ※ 只想尽快玩起来：下【全量包】一个就够，解压即用。
+  ※ 想省流量：下【必须先下的两个】+ 自己用得到的库包。
 
 
-网盘下载（百度网盘，全部文件都在里面）
---------------------------------------
-链接：https://pan.baidu.com/s/1uiTvqkgPl-2NcUTy-6J3rA?pwd=9qgw
-提取码：9qgw
-GitHub 直连慢、或者下载到一半断了，就用这个。
+【必须先下的两个】
 
-校验
-----
-SHA256SUMS.txt 里是每个文件的哈希，PowerShell 里算：
+  1. GtaSub_v1.5.9.zip              0.36 MB   主程序（GtaSub.exe + GtaSub.ini + 说明 + 源码）
+  2. GtaSub_Engine_1.5.9.zip        95.7 MB   引擎（GameSub：runtime / app / libs / ui）
+                                                缺它双击会弹「GtaSub · 缺少依赖」
 
-    Get-FileHash .\GtaSub_Engine_1.5.8.zip -Algorithm SHA256
+  只有主程序没有引擎，打不开。
 
-对不上说明下载没下全，重下这一个就行。
 
-启动不了怎么办
---------------
-1. 确认 GtaSub.exe 和 GameSub 文件夹在同一层
-2. 首次启动若提示缺库，按弹窗里列的文件名补对应的库包
-3. 日志在 GtaSub.exe 同目录的 gtasub.log
+【库包，按需要下，一路一个】
 
-来源与许可
-----------
-引擎与字幕库来自 liusihang/Veyra-LocalizationPlus，版权归原作者；
-GtaSub 本体 GPL-3.0。仓库：github.com/k1447266100-alt/GtaSub
+  GameSub_Lib_radio.zip      34.5 MB   电台 / 新闻 / 播客
+  GameSub_Lib_music.zip   48.1 MB   歌词、歌名歌手、上下句
+  GameSub_Lib_npc.zip      78.1 MB   路人闲聊 / 电话通话
+  GameSub_Lib_police.zip       3.12 GB  警用频道（内存大头，四库齐全约 0.5 GB 内存）
+
+  这四个库包是 2026-12-10 重打的，已经包含 2026.12.7 那批 v2.1 新数据，
+  警用库包里也带了 police\reset-audio.sqlite。新装的人直接下库包就行，
+  **不需要再装增量包**，装完启动不会弹「字幕库不全」。
+
+  只装 电台 + 音乐 的话，引擎内存约 160 MB。
+
+  · 例外只有一个：你**以前**装的旧库（12/07 之前那批）没解压过新库包，
+    才需要补一次 字幕数据库更新包2026.12.7-一键版.zip（4.6 MB），
+    补完再重启 GtaSub。已经换过新库包的人装它是白装。
+
+
+【懒人版：全量包】
+
+  GtaSub_1.5.9_全量.zip   3.37 GB   主程序 1.5.9 + 引擎 build 4 + 四库齐全，解压即用。
+
+  解压出来是一个 GtaSub 文件夹，里面有 GtaSub.exe、GtaSub.ini 和 GameSub\，
+  不用再覆盖引擎、不用再补库、不用装增量包。放到 D:\GtaSub 直接双击。
+
+  以后升级还是照下面【升级怎么升】那一节，只换变的那一块。
+
+
+【装完的目录长相】
+
+    D:\GtaSub\
+    ├─ GtaSub.exe                    ← 主程序包
+    ├─ GtaSub.ini                    ← 主程序包（别被旧包覆盖）
+    └─ GameSub\                      ← 引擎包
+       ├─ runtime\ app\ libs\ ui\
+       ├─ engine.json  resources.json  resources.gtasub.json
+       ├─ 说明-引擎包.txt
+       ├─ radio\  music\  npc\  police\          ← 库包
+       └─ npc\sequence.json  npc\speaker_keys.json   ← 引擎包自带
+
+  三个最容易放错的：
+    × 解压出 GameSub\GameSub\（多套一层）
+    × 库文件夹放到 D:\GtaSub\radio（应该在 GameSub\ 里面）
+    × 在压缩包里直接双击 exe（会解到临时目录，旁边没引擎；必须先解压）
+
+
+【升级怎么升】
+
+  · 只换主程序：下新的 GtaSub_vX.zip，只覆盖 GtaSub.exe，**不要覆盖 GtaSub.ini**
+    （ini 里是你的字号、颜色、位置、路径）。
+  · 只换引擎：下 GtaSub_Engine_patch_1.5.9.zip（0.38 MB），解压覆盖到 GameSub\ 下。
+  · 库更新：解压对应的库包，覆盖 GameSub\ 下同名文件夹；更新完重启一次 GtaSub。
+
+
+【打不开 / 没反应 怎么查】
+
+  1. 双击后弹「缺少依赖」→ 缺引擎包，按上面第 2 项补。
+  2. 双击后弹「字幕库不全」→ 弹窗会列出缺哪一路、该补哪个包；
+     点「复制诊断信息」把内容发过来，比截图快。
+  3. 双击完全没反应（没窗口、没托盘图标、没弹窗）→
+     a) 是不是在压缩包里直接双击运行的？先解压再运行。
+     b) 网盘 / 浏览器下载的 exe 带“来自网络”标记，被 Windows 或杀软拦了：
+        右键 GtaSub.exe → 属性 → 最下面勾「解除锁定」→ 确定，再运行。
+  4. 看 GtaSub.exe 同目录有没有 gtasub.log：
+     没有 → 程序没启动起来（属于第 3 条）；
+     有 → 看最后几行，正常最后一行是「[引擎] 引擎就绪」。
+
+
+【包下坏了怎么办】
+
+  解压报错、或者装完启动弹「库不全」「缺少依赖」，多半是那个包没下全：
+  删掉它，重新下一次（别用"继续下载"，让它从头下）。
+
+  实在看不出来哪一步错了，就按这个顺序重来一遍：
+  主程序 → 引擎 → 库包，每解压完一层重启一次 GtaSub，看日志最后一行是不是
+  「[引擎] 引擎就绪」。
+
+
+【来源与许可】
+
+  引擎与字幕库来自 liusihang/Veyra-LocalizationPlus，版权归原作者；
+  GtaSub 本体 GPL-3.0。仓库：github.com/k1447266100-alt/GtaSub
