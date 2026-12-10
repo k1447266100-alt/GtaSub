@@ -212,6 +212,7 @@ class Loopback : IDisposable
     public const int OutRate = 16000;
     public readonly SampleQueue Queue = new SampleQueue();
 
+    static Loopback cur;                    // 当前在采的实例（切开关时要能立刻改优先级）
     IAudioClient client;
     IAudioCaptureClient capture;
     int channels = 2;
@@ -343,7 +344,8 @@ class Loopback : IDisposable
             if (hr != 0) { info = "Start 0x" + hr.ToString("X8"); return false; }
 
             running = true;
-            thread = new Thread(Loop) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "wasapi-loopback" };
+            thread = new Thread(Loop) { IsBackground = true, Priority = Style.FgCompat ? ThreadPriority.Normal : ThreadPriority.AboveNormal, Name = "wasapi-loopback" };
+            cur = this;
             thread.Start();
             DevName = DeviceName(dev);
             FmtDesc = string.Format("{0} ch, {1} Hz, {2} bit", channels, srcRate, fmt.wBitsPerSample);
@@ -427,6 +429,7 @@ class Loopback : IDisposable
         IMMDevice best = null;
         float bestPk = 0f;
         string bestName = "";
+        var detail = new List<string>();
         int tried = 0;
         foreach (var d in ActiveDevices())
         {
@@ -446,10 +449,48 @@ class Loopback : IDisposable
             string nm = probe.DevName;
             probe.Dispose();
             if (pk > bestPk) { bestPk = pk; best = d; bestName = nm; }
+            detail.Add(nm + "=" + pk.ToString("F3"));
         }
+        // 把每个候选量到的峰值都带上：分得清「确实都没声音」和「有声音但没过 0.02 门槛」
+        string all = detail.Count == 0 ? "" : "；逐个 " + string.Join(" / ", detail.ToArray());
         note = tried == 0 ? "没有其它输出设备"
-             : (best == null ? ("试了 " + tried + " 个，都没在出声") : (bestName + " 峰值 " + bestPk.ToString("F3")));
+             : (best == null ? ("试了 " + tried + " 个，都没在出声" + all) : (bestName + " 峰值 " + bestPk.ToString("F3") + all));
         return bestPk > 0.02f ? best : null;   // 太小声的不算"在出声"，免得切到没用的端点
+    }
+
+    // 诊断用：--audiotest。先逐设备各听 1 秒，再把默认设备连续听 10 秒，
+    // 每 100 ms 打一行回环峰值和端点电平（能分清“抓不到”和“根本没在放”）
+    public static void AudioTest()
+    {
+        Console.WriteLine("=== 逐个设备各听 1 秒 ===");
+        foreach (var d in ActiveDevices())
+        {
+            var probe = new Loopback();
+            string info;
+            if (!probe.Open(d, out info)) { Console.WriteLine("  打不开: " + info); probe.Dispose(); continue; }
+            float pk = 0f, mp = 0f;
+            for (int i = 0; i < 10; i++)
+            {
+                System.Threading.Thread.Sleep(100);
+                if (probe.Peak > pk) pk = probe.Peak;
+                float m0 = probe.MeterPeak();
+                if (m0 > mp) mp = m0;
+            }
+            Console.WriteLine(string.Format("  {0,-30} 回环={1:F4} 电平={2:F4}  ({3})",
+                probe.DevName, pk, mp, probe.FmtDesc));
+            probe.Dispose();
+        }
+        Console.WriteLine("=== 默认设备连续 10 秒 ===");
+        var lp = new Loopback();
+        string info2;
+        if (!lp.Start(out info2)) { Console.WriteLine("  打不开: " + info2); return; }
+        Console.WriteLine("  设备 " + lp.DevName + "  (" + lp.FmtDesc + ")");
+        for (int i = 0; i < 100; i++)
+        {
+            System.Threading.Thread.Sleep(100);
+            Console.WriteLine(string.Format("  {0,5} ms  回环 {1:F4}  电平 {2:F4}", (i + 1) * 100, lp.Peak, lp.MeterPeak()));
+        }
+        lp.Dispose();
     }
 
     // 从 WAVEFORMATEXTENSIBLE 拿真实声道布局；worker 只接受 mask.bit_count()==channels
@@ -499,6 +540,17 @@ class Loopback : IDisposable
             a1[k] = -2.0 * cs / a0;
             a2[k] = (1.0 - al) / a0;
         }
+    }
+
+    // 帧生成兼容：采集线程别跟游戏抢时间片（切开关时立即生效）
+    public static void ApplyPriority()
+    {
+        try
+        {
+            if (cur != null && cur.thread != null && cur.thread.IsAlive)
+                cur.thread.Priority = Style.FgCompat ? ThreadPriority.Normal : ThreadPriority.AboveNormal;
+        }
+        catch { }
     }
 
     void Loop()
@@ -763,6 +815,7 @@ class Worker
     public int AudioChannels = 1;      // 送给 worker 的交错声道数，1 = 旧的单声道模式
     public int AudioMask = 4;          // WAVE 声道掩码，必须是 Channels 个 bit
     public volatile bool Stopping;     // 主动停/重启中：管道断开是预期行为
+    static readonly List<Worker> Live = new List<Worker>();   // 已启动的引擎进程，切开关时要能立刻改优先级
     Process proc;
     Stream stdin;
     StreamReader stdout;
@@ -778,6 +831,24 @@ class Worker
         this.python = python; this.app = app; this.db = db; this.cfg = cfg;
         this.captions = captions; this.offsetMs = offsetMs; this.iniPath = iniPath;
         this.resources = resources;
+    }
+
+    // 帧生成兼容：引擎那几个 python 进程降到 BelowNormal，让游戏先拿 CPU
+    public static void ApplyPriority()
+    {
+        lock (Live)
+        {
+            for (int i = 0; i < Live.Count; i++)
+            {
+                var w = Live[i];
+                try
+                {
+                    if (w.proc != null && !w.proc.HasExited)
+                        w.proc.PriorityClass = Style.FgCompat ? ProcessPriorityClass.BelowNormal : ProcessPriorityClass.Normal;
+                }
+                catch { }
+            }
+        }
     }
 
     public static long NowUs()
@@ -804,6 +875,8 @@ class Worker
         psi.StandardErrorEncoding = new UTF8Encoding(false);
 
         proc = Process.Start(psi);
+        lock (Live) Live.Add(this);
+        if (Style.FgCompat) { try { proc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { } }
         stdin = proc.StandardInput.BaseStream;
         stdout = proc.StandardOutput;
 
@@ -1130,6 +1203,7 @@ static class Style
     // 关掉＝回到 1.5.5 的老行为：原样把 8 声道交给 worker，由它自己 mixdown。
     public static bool Downmix = true;
     public static bool AutoGame = true;       // 跟随游戏自动启停
+    public static bool FgCompat = false;      // 帧生成兼容（小黄鸭 / Lossless Scaling）：后台让路 + 降重绘节拍
     // 认哪些进程算「游戏在跑」：进程名（支持 * 通配）或窗口标题关键词，逗号分隔，设置里可以改
     public static string GameProcess = "gta6,gtavi,gtav,larp,jaxe,cnf,foxhound,darner";
     public static string GameTitle = "Grand Theft Auto,Vice";
@@ -4152,7 +4226,7 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
         // 只有单位本身写明机型时才用具体名
         if (unit == "空中单位" || unit == "空中支援") unit = "空中支援";
         else if (unit == "警犬单位") unit = "警犬";
-        else if (unit == "战术单位") unit = "战术";
+        else if (unit == "战术单位" || unit == "战术支援") unit = "战术";
         else if (unit == "地面警力") unit = "警力";
         if (unit == "路障")
         {
@@ -4491,7 +4565,17 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             float chipRowW = 0;
             foreach (float cw0 in chipWidths) chipRowW += cw0 + chipGap0;
             if (chipWidths.Count > 0) chipRowW -= chipGap0;
-            float cardW = Math.Max(300 * unit * pScale, Math.Min(pad * 2 + chipRowW, 400 * unit * pScale));
+            // 三枚以上别为了挤成一行把卡横向撑长：卡宽只按「两枚一排」算，多的直接换下一行。
+            // 两枚以内仍撑到刚好放下（原生也是一行铺开）。
+            float chipFitW = chipRowW;
+            if (chipWidths.Count >= 3)
+            {
+                chipFitW = 0;
+                for (int a0 = 0; a0 < chipWidths.Count; a0++)
+                    for (int b0 = a0 + 1; b0 < chipWidths.Count; b0++)
+                        chipFitW = Math.Max(chipFitW, chipWidths[a0] + chipGap0 + chipWidths[b0]);
+            }
+            float cardW = Math.Max(300 * unit * pScale, Math.Min(pad * 2 + chipFitW, 400 * unit * pScale));
             float valW = cardW - pad * 2 - labelW - colGap;
             float headH = fHead.GetHeight(gm), bodyH = fBody.GetHeight(gm), metaH = fMeta.GetHeight(gm);
 
@@ -4527,14 +4611,25 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             if (chipRows.Count > 1)
             {
                 int per = (deps.Count + chipRows.Count - 1) / chipRows.Count;
-                chipRows.Clear();
+                var balanced = new List<List<int>>();
                 var rowTmp = new List<int>();
                 for (int i = 0; i < deps.Count; i++)
                 {
                     rowTmp.Add(i);
-                    if (rowTmp.Count >= per) { chipRows.Add(rowTmp); rowTmp = new List<int>(); }
+                    if (rowTmp.Count >= per) { balanced.Add(rowTmp); rowTmp = new List<int>(); }
                 }
-                if (rowTmp.Count > 0) chipRows.Add(rowTmp);
+                if (rowTmp.Count > 0) balanced.Add(rowTmp);
+                // 均分只看枚数不看宽度，硬塞会把一排顶出卡外（三枚 2+1 时最容易）。
+                // 均分后每排都放得下才换，否则保留贪心结果。
+                bool fits = true;
+                foreach (var row0 in balanced)
+                {
+                    float w0 = 0;
+                    foreach (int i in row0) w0 += chipWidths[i] + chipGap;
+                    w0 -= chipGap;
+                    if (w0 > innerW) { fits = false; break; }
+                }
+                if (fits) chipRows = balanced;
             }
             float chipsH = chipRows.Count > 0 ? chipGap + chipRows.Count * chipH + (chipRows.Count - 1) * chipGap : 0;
             h += chipsH;
@@ -5632,6 +5727,14 @@ class MusicHud : Form
     float ExtraH { get { return zhExtra * ExtraRowHeight + enExtra * EnRowHeight; } }
     public static bool DumpNext;
     public static MusicHud Current;   // 唯一的歌词面板，调位置时要能直接喂样例
+    System.Windows.Forms.Timer tick;  // 重绘节拍：正常 33 ms（30 fps），帧生成兼容 50 ms（20 fps）
+
+    // 切开关后立即改节拍，不用重启
+    public static void SyncTick()
+    {
+        var c = Current;
+        if (c != null && c.tick != null) c.tick.Interval = Style.FgCompat ? 50 : 33;
+    }
     public int AlphaPct = 100;        // 歌词面板整体不透明度（%）
     public static bool SongActive;   // 正在放带歌词的歌
 
@@ -5841,9 +5944,9 @@ class MusicHud : Form
         Show();
         AttachLayoutMouse();
         ApplyStyle();
-        var t = new System.Windows.Forms.Timer { Interval = 33 };
-        t.Tick += (s, e) => Tick();
-        t.Start();
+        tick = new System.Windows.Forms.Timer { Interval = Style.FgCompat ? 50 : 33 };
+        tick.Tick += (s, e) => Tick();
+        tick.Start();
     }
 
     protected override CreateParams CreateParams
@@ -6643,7 +6746,7 @@ class SettingsForm : Form
     Button subColor, musColor, musColor2, musColor3;
     CheckBox subPosB, subPosT;
     string subPosVal = "bottom";
-    CheckBox musOn, musEn, musEnScroll, autoGame, capOn, exitWithGame, runStartup, policeOn, autoScale, checkLibs;
+    CheckBox musOn, musEn, musEnScroll, autoGame, capOn, exitWithGame, runStartup, policeOn, autoScale, checkLibs, fgCompat;
     CheckBox hideEnCb;
     RadioButton stepR025, stepR05, stepR10;
     Label stepHint;
@@ -7330,7 +7433,7 @@ class SettingsForm : Form
         gb.Controls.Add(brApply);
         var tipBr = new ToolTip();
         tipBr.SetToolTip(brRadio, "电台里的新闻、DJ 说话、播客，以及音乐垫着人声的混采；歌照常显示歌词");
-        tipBr.SetToolTip(brNpc, "路人街头闲聊；最吵的一路，想清静就关这个");
+        tipBr.SetToolTip(brNpc, "路人街头闲聊和电话对话；四路里其实最省的一条，关掉主要是嫌吵，省不了多少 CPU");
         tipBr.SetToolTip(brPolice, "等同「警情面板」开关：关掉后警用电台不再弹板，也不会回到底部字幕条");
         tipBr.SetToolTip(brMusic, "等同「歌词」开关：关掉后右侧歌词面板整个不出现");
         // 采集端要不要先下混：杜比/空间音效会把对白散到环绕和高度声道，这里混成一路才听得清；
@@ -7446,6 +7549,9 @@ class SettingsForm : Form
         Controls.Add(autoScale);
         checkLibs = new CheckBox { Text = "启动时检查字幕库完整性（缺库会弹提示；关掉＝不再提醒）", Left = 18, Top = 748, Width = 552, Height = 26, Checked = Style.CheckLibs };
         Controls.Add(checkLibs);
+        fgCompat = new CheckBox { Text = "帧生成兼容（用小黄鸭 / Lossless Scaling 插帧时勾上）", Left = 18, Top = 772, Width = 552, Height = 26, Checked = Style.FgCompat };
+        Controls.Add(fgCompat);
+        fgCompat.CheckedChanged += (s2, e) => Apply();
         tipStartup = new ToolTip { AutoPopDelay = 12000, InitialDelay = 300, ReshowDelay = 100 };
         tipStartup.SetToolTip(runStartup,
             "勾上：往 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run 写一条 GtaSub = 当前 exe 路径，" +
@@ -7466,7 +7572,7 @@ class SettingsForm : Form
         Controls.Add(moreBtn);
         // 这些开关平时藏起来，点“更多设置”才在独立小窗里露面
         autoGame.Visible = exitWithGame.Visible = runStartup.Visible = hookCmd.Visible =
-            autoScale.Visible = checkLibs.Visible = startupHint.Visible = hookHint.Visible = false;
+            autoScale.Visible = checkLibs.Visible = fgCompat.Visible = startupHint.Visible = hookHint.Visible = false;
         var reset = new Button { Text = "恢复默认", Left = 14, Top = 734, Width = 120, Height = 30 };
         reset.Click += (s2, e) => ResetDefaults();
         Controls.Add(reset);
@@ -8218,7 +8324,7 @@ class SettingsForm : Form
             f.MinimizeBox = false; f.MaximizeBox = false; f.ShowInTaskbar = false;
             f.Font = new Font("Microsoft YaHei UI", 9f);
 
-            var movers = new Control[] { autoGame, exitWithGame, runStartup, startupHint, hookCmd, hookHint, autoScale, checkLibs, gbBox, gdBox };
+            var movers = new Control[] { autoGame, exitWithGame, runStartup, startupHint, hookCmd, hookHint, autoScale, checkLibs, fgCompat, gbBox, gdBox };
             var oldTop = new int[movers.Length];
             for (int i = 0; i < movers.Length; i++) oldTop[i] = movers[i].Top;
 
@@ -8237,7 +8343,8 @@ class SettingsForm : Form
             int[,] pos = new int[,] {
                 {18,82,520,26}, {18,110,520,26}, {18,138,552,26}, {38,162,540,18},
                 {18,188,552,26}, {38,212,540,18}, {18,238,552,26}, {18,266,552,26},
-                {6,300,572,186}, {6,604,572,50} };
+                {18,300,552,26},
+                {6,334,572,186}, {6,638,572,50} };
             for (int i = 0; i < movers.Length; i++)
             {
                 f.Controls.Add(movers[i]);
@@ -8245,14 +8352,14 @@ class SettingsForm : Form
                 movers[i].Bounds = new Rectangle((int)(pos[i,0] * s), (int)(pos[i,1] * s),
                                                  (int)(pos[i,2] * s), (int)(pos[i,3] * s));
             }
-            var ok = new Button { Text = "关闭", Left = (int)(18 * s), Top = (int)(668 * s), Width = (int)(120 * s), Height = (int)(30 * s) };
+            var ok = new Button { Text = "关闭", Left = (int)(18 * s), Top = (int)(702 * s), Width = (int)(120 * s), Height = (int)(30 * s) };
             ok.Click += (a, b) => f.DialogResult = DialogResult.OK;
             f.Controls.Add(ok);
             f.AcceptButton = ok; f.CancelButton = ok;
 
             // 游戏识别：认哪些进程算游戏在跑。第三方启动器（jaxe 及各站私有组）exe 名千奇百怪，
             // 让用户自己指定，或者按一次「取当前窗口」自动把前台进程名加进来
-            var gid = new GroupBox { Text = "游戏识别（跟随游戏启停靠这个名单）", Left = (int)(14 * s), Top = (int)(494 * s), Width = (int)(572 * s), Height = (int)(104 * s) };
+            var gid = new GroupBox { Text = "游戏识别（跟随游戏启停靠这个名单）", Left = (int)(14 * s), Top = (int)(528 * s), Width = (int)(572 * s), Height = (int)(104 * s) };
             var procLbl = new Label { Text = "进程名", Left = (int)(18 * s), Top = (int)(30 * s), Width = (int)(60 * s), Height = (int)(22 * s), AutoSize = false };
             var procBox = new TextBox { Left = (int)(82 * s), Top = (int)(26 * s), Width = (int)(302 * s), Text = Style.GameProcess ?? "" };
             var grabBtn = new Button { Text = "取当前窗口", Left = (int)(394 * s), Top = (int)(24 * s), Width = (int)(160 * s), Height = (int)(28 * s) };
@@ -8288,7 +8395,8 @@ class SettingsForm : Form
             tips.SetToolTip(hookCmd, "往当前启动器脚本（如 series-x.cmd）末尾写一行，开游戏时顺带拉起 GtaSub，平时不占后台。\r\n和「开机自启」二选一即可；启动器更新覆盖脚本后要重新勾。");
             tips.SetToolTip(autoScale, "1920×1080 为基准，按屏幕分辨率自动换算字号，换显示器不用手调。");
             tips.SetToolTip(checkLibs, "启动时核对 GameSub 下的字幕库，缺哪路提示哪路；关掉＝不再提醒。");
-            f.ClientSize = new Size((int)(600 * s), (int)(716 * s));
+            tips.SetToolTip(fgCompat, "用小黄鸭（Lossless Scaling）这类插帧工具时勾上，三件事一起让路：\r\n· 采集线程从「高于正常」降到「正常」，不再跟游戏抢 CPU 时间片\r\n· 引擎那几个 python 进程降到「低于正常」，游戏先算\r\n· 歌词面板重绘 30 fps → 20 fps，少占一层桌面合成\r\n字幕内容和识别结果都不变。不插帧别勾，勾了歌词滚动会稍钝。");
+            f.ClientSize = new Size((int)(600 * s), (int)(750 * s));
             // 弹出来就把焦点拿到本窗口、直接落在步长下拉上：
             // 窗口没激活时，第一次点击会被 Windows 吃掉只用来激活，看着就像“要点两下才展开”。
             f.Shown += (a, b) => { f.Activate(); };
@@ -8415,6 +8523,7 @@ class SettingsForm : Form
             exitWithGame.Checked = Style.ExitWithGame;
             autoScale.Checked = Style.AutoScale;
             checkLibs.Checked = Style.CheckLibs;
+            fgCompat.Checked = Style.FgCompat;
             runStartup.Checked = IsStartupEnabled();
             hookCmd.Checked = HasHook(Style.LauncherCmd);
             UpdateHookHint();
@@ -8559,6 +8668,7 @@ class SettingsForm : Form
         Style.SubShiftX = 0; Style.SubShiftY = 0; Style.PoliceShiftX = 0; Style.PoliceShiftY = -30; Style.NpcShiftX = 0; Style.NpcShiftY = 0;
         Style.AutoScale = true; autoScale.Checked = true;
         Style.CheckLibs = true; checkLibs.Checked = true;
+        Style.FgCompat = false; fgCompat.Checked = false;
         autoGame.Checked = true; exitWithGame.Checked = true;
         subShiftX.Value = 0; subShiftY.Value = 0; polShiftX.Value = 0; polShiftY.Value = -30;
         subShiftXVal.Text = ShiftWordX(0); subShiftYVal.Text = ShiftWordY(0);
@@ -8633,6 +8743,10 @@ class SettingsForm : Form
             Style.ExitWithGame = exitWithGame.Checked;
             Style.AutoScale = autoScale.Checked;
             Style.CheckLibs = checkLibs.Checked;
+            Style.FgCompat = fgCompat.Checked;
+            try { MusicHud.SyncTick(); } catch { }
+            try { Loopback.ApplyPriority(); } catch { }
+            try { Worker.ApplyPriority(); } catch { }
             Style.PoliceSize = Math.Max(8, Math.Min(48, (int)Math.Round(16f * (int)policeSize.Value / 100f)));
             Style.PolicePos = polSideVal;
             Style.PoliceExtra = policeExtra.Checked;
@@ -9044,6 +9158,7 @@ static class Program
         ini["exit_with_game"] = Style.ExitWithGame ? "on" : "off";
         ini["auto_scale"] = Style.AutoScale ? "on" : "off";
         ini["check_libs"] = Style.CheckLibs ? "on" : "off";
+        ini["fg_compat"] = Style.FgCompat ? "on" : "off";
         ini["launcher_cmd"] = Style.LauncherCmd ?? "";
         ini["game_process"] = Style.GameProcess ?? "";
         ini["game_title"] = Style.GameTitle ?? "";
@@ -9243,6 +9358,11 @@ static class Program
             else if (a == "--version")
             {
                 Console.WriteLine("GtaSub " + Ver);
+                return 0;
+            }
+            else if (a == "--audiotest")
+            {
+                Loopback.AudioTest();
                 return 0;
             }
         }
@@ -9485,6 +9605,7 @@ static class Program
         Style.AutoGame = Get(ini, "auto_game", "on") != "off";
         Style.ExitWithGame = Get(ini, "exit_with_game", "on") == "on";
         Style.AutoScale = Get(ini, "auto_scale", "on") != "off";
+        Style.FgCompat = Get(ini, "fg_compat", "off") == "on";
         Style.LauncherCmd = Get(ini, "launcher_cmd", "");
         Style.HookWanted = Get(ini, "hook_on", "off") == "on";
         // 启动器更新（larp 换版本）会整个覆盖 series-x.cmd，把挂钩行冲掉：勾过就自动补回去
@@ -9814,6 +9935,7 @@ static class Program
                 int silent = 0;
                 int switches = 0;
                 bool toldSpatial = false;
+                long lastReopenUs = 0;   // 上次“静音自救”重开采集的时刻
                 while (true)
                 {
                     Thread.Sleep(2000);
@@ -9868,6 +9990,37 @@ static class Program
                             }
                         }
                         catch (Exception ex) { Say("[采集] 换设备失败：" + ex.Message); silent = 6; }
+                        lp2.SwitchBusy = false;
+                    }
+                    // 换别的设备也试过、仍然没有声音：多半是输出端点被切走/拔掉，采集流已经死了（读回全是 0），
+                    // 表现就是“明明在放音，却一直识别不出来”。按当前默认输出重开一次采集，40 秒最多一次。
+                    else if (silent >= 40 && !lp2.SwitchBusy && Worker.NowUs() - lastReopenUs > 40000000)
+                    {
+                        lp2.SwitchBusy = true;
+                        lastReopenUs = Worker.NowUs();
+                        string info3 = null;
+                        try
+                        {
+                            var en2 = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+                            IMMDevice dev2;
+                            if (en2.GetDefaultAudioEndpoint(0, 1, out dev2) == 0 && lp2.SwitchTo(dev2, out info3))
+                            {
+                                Say("[采集] 40 秒没声音，已按默认输出重开采集：" + lp2.DevName + "（" + lp2.FmtDesc + "）");
+                                try
+                                {
+                                    var c2 = Hud.Current;
+                                    if (c2 != null) c2.ShowCaption("", "采集已重连：" + lp2.DevName, Worker.NowUs() + 4000000);
+                                }
+                                catch { }
+                                silent = 0;
+                            }
+                            else
+                            {
+                                Say("[采集] 重开采集失败" + (info3 == null ? "" : "：" + info3));
+                                silent = 20;
+                            }
+                        }
+                        catch (Exception ex) { Say("[采集] 重开采集失败：" + ex.Message); silent = 20; }
                         lp2.SwitchBusy = false;
                     }
                 }
