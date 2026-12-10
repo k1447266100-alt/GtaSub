@@ -7433,7 +7433,6 @@ class SettingsForm : Form
         gb.Controls.Add(brApply);
         var tipBr = new ToolTip();
         tipBr.SetToolTip(brRadio, "电台里的新闻、DJ 说话、播客，以及音乐垫着人声的混采；歌照常显示歌词");
-        tipBr.SetToolTip(brNpc, "路人街头闲聊和电话对话；四路里其实最省的一条，关掉主要是嫌吵，省不了多少 CPU");
         tipBr.SetToolTip(brPolice, "等同「警情面板」开关：关掉后警用电台不再弹板，也不会回到底部字幕条");
         tipBr.SetToolTip(brMusic, "等同「歌词」开关：关掉后右侧歌词面板整个不出现");
         // 采集端要不要先下混：杜比/空间音效会把对白散到环绕和高度声道，这里混成一路才听得清；
