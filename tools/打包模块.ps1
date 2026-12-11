@@ -50,7 +50,9 @@ function Pack([string]$srcPath, [string]$zipPath, [string]$note) {
     $parent = Split-Path $srcPath -Parent
     $leaf = Split-Path $srcPath -Leaf
     # 不要用 tar.exe -a：它写出的 zip 条目是 './xxx' 且文件名按 GBK 存，资源管理器会显示空包
-    [System.IO.Compression.ZipFile]::CreateFromDirectory($srcPath, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    # 用 Python 打包：条目名写 UTF-8 并置 bit 11；.NET 的 CreateFromDirectory 不置位，
+    # 百度网盘/资源管理器一解压，中文名（说明-引擎包.txt 之类）就成乱码。
+    & python -X utf8 (Join-Path $PSScriptRoot 'zip_utf8.py') $srcPath $zipPath
 
     $mb = (Get-Item -LiteralPath $zipPath).Length / 1MB
     Write-Host ("  完成 {0:N1} MB  {1}" -f $mb, $zipPath) -ForegroundColor Green
@@ -69,7 +71,7 @@ switch ($Module) {
         if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
         Write-Host ("打包 {0}  ←  主程序 {1}" -f (Split-Path $zipPath -Leaf), $Ver)
         if (-not $DryRun) {
-            [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+            & python -X utf8 (Join-Path $PSScriptRoot 'zip_utf8.py') $stage $zipPath
 
             Write-Host ("  完成 {0:N1} KB  {1}" -f ((Get-Item -LiteralPath $zipPath).Length / 1KB), $zipPath) -ForegroundColor Green
         } else { Write-Host "  (DryRun，未执行)" }
