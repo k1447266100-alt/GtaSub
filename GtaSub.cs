@@ -3420,10 +3420,11 @@ class Hud : Form
     Color npcTag = Color.FromArgb(247, 230, 165);
     string npcTagText = "";
     string voiceKey = "";
-    // 路人 A/B/C…：固定 8 个编号的池子，谁先开口谁占一个，12 秒不再开口就释放。
-    // 以前是「每换一次人就 ++ 一个新号」，序号只增不减，玩久了会叠到 K、L、M 甚至双字母，
-    // 一转头同一个人回来也可能拿到新号。
-    const int NpcSlotN = 8;
+    // 路人 A/B/C…：固定 10 个编号的池子，谁先开口谁占一个。
+    // 同一个人（同一个 voice 别名）中途停顿再开口还是原来那个号，不会因为「安静了一会儿」就被让出去；
+    // 只有 10 个号都被占满、又来了新人时，才回收最久没说话的那个。
+    // 以前是「每换一次人就 ++ 一个新号」，序号只增不减，玩久了会叠到 K、L、M 甚至双字母。
+    const int NpcSlotN = 10;
     static readonly string[] NpcSlotKey = new string[NpcSlotN];
     static readonly long[] NpcSlotUs = new long[NpcSlotN];
     static long lastNpcUs = 0;
@@ -3457,22 +3458,18 @@ class Hud : Form
         return ((char)((int)'A' + ix % 26)).ToString() + (ix / 26 + 1).ToString();
     }
 
-    // 取一个编号槽位：同一个人（同一个 voice 别名）拿回原来那个；没有就占空闲的；
-    // 全满就抢最久没说话的那个。编号因此永远在 A..NpcSlotN 之间，不会无限往上叠。
+    // 取一个编号槽位：同一个人（同一个 voice 别名）永远拿回原来那个号，中间停顿多久都不让；
+    // 只有号码全被占满、又来了新人时，才抢「最久没说话」的那个。编号因此永远在 A..NpcSlotN 之间。
     static int TakeNpcSlot(string key, long now)
     {
-        const long holdUs = 12000000L;   // 12 秒没再开口就把这个号让出去
-        int idle = -1, lru = 0;
+        int lru = 0, free = -1;
         for (int i = 0; i < NpcSlotN; i++)
         {
             if (NpcSlotKey[i] == key) { NpcSlotUs[i] = now; return i; }
-            if (NpcSlotKey[i] == null || now - NpcSlotUs[i] > holdUs)
-            {
-                if (idle < 0 || NpcSlotUs[i] < NpcSlotUs[idle]) idle = i;
-            }
-            if (NpcSlotUs[i] < NpcSlotUs[lru]) lru = i;
+            if (NpcSlotKey[i] == null) { if (free < 0) free = i; }
+            else if (NpcSlotUs[i] < NpcSlotUs[lru]) lru = i;
         }
-        int s = idle >= 0 ? idle : lru;
+        int s = free >= 0 ? free : lru;
         NpcSlotKey[s] = key;
         NpcSlotUs[s] = now;
         return s;
@@ -3482,7 +3479,9 @@ class Hud : Form
     {
         string t = (text ?? "").Trim();
         long now = Worker.NowUs();
-        if (lastNpcUs != 0 && now - lastNpcUs > 20000000L)
+        // 3 分钟一个路人都没开口才整批清零（换场景/长时间没人的兜底）。
+        // 以前是 20 秒，同一段对话中间停顿一下就被当成「换了场景」，回来的人重新从 A 数起。
+        if (lastNpcUs != 0 && now - lastNpcUs > 180000000L)
         {
             for (int i = 0; i < NpcSlotN; i++) { NpcSlotKey[i] = null; NpcSlotUs[i] = 0; }
             npcSlot = -1; npcLetter = ""; npcTagTurn = -1;
