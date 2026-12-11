@@ -3468,6 +3468,11 @@ class Hud : Form
             // 引擎下发了声音别名：同一个人永远同一个颜色，不靠轮换猜
             npcTag = VoiceTagColor(voiceKey);
             npcTagText = t;
+            // 字母也按别名发：之前这里直接返回、不设 npcLetter，同一人第一句只剩「路人：」，
+            // 等某句退回空 voice 又按轮次从头数，下一句就成了「路人B」
+            int vi;
+            if (!NpcVoiceLetter.TryGetValue(voiceKey, out vi)) { vi = npcLetterSeq++; NpcVoiceLetter[voiceKey] = vi; }
+            npcLetter = NpcLetterName(vi);
             return npcTag;
         }
         bool extend = npcTagText.Length > 0 && t.Length > 0 &&
@@ -3478,6 +3483,9 @@ class Hud : Form
             npcTag = NpcTagPalette[((npcTagTurn % NpcTagPalette.Length) + NpcTagPalette.Length) % NpcTagPalette.Length];
         }
         npcTagText = t;
+        // 续写同一句（识别窗口把同一句重发一遍，文本只是变长/变短）就沿用上一句的字母，
+        // 不再占号：否则同一人的第二句会凭空多出一个字母，把后面真换人的编号往后挤
+        if (extend && voiceKey.Length == 0 && npcLetter.Length > 0) return npcTag;
         // 有声音别名就按别名认人；没有就按「换人轮次」认，和颜色用的是同一个判断
         string lk = voiceKey.Length > 0 ? voiceKey : "#" + npcTagTurn.ToString();
         int li;
