@@ -3502,9 +3502,9 @@ class Hud : Form
     {
         string t = (text ?? "").Trim();
         long now = Worker.NowUs();
-        // 3 分钟一个路人都没开口才整批清零（换场景/长时间没人的兜底）。
-        // 以前是 20 秒，同一段对话中间停顿一下就被当成「换了场景」，回来的人重新从 A 数起。
-        if (lastNpcUs != 0 && now - lastNpcUs > 180000000L)
+        // 编号只服务「当前这一段对话」：10 秒没人接话就判定这段聊完了，下一段从 A 重新数。
+        // 不这样清的话，一局里走过好几个地方会攒出十几个互不相干的身份，编号一路排到 Q、R。
+        if (lastNpcUs != 0 && now - lastNpcUs > 10000000L)
         {
             for (int i = 0; i < NpcSlotN; i++) { NpcSlotKey[i] = null; NpcSlotUs[i] = 0; }
             npcSlot = -1; npcLetter = ""; npcTagTurn = -1;
