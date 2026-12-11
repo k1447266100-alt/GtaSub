@@ -3424,7 +3424,7 @@ class Hud : Form
     // 同一个人（同一个 voice 别名）中途停顿再开口还是原来那个号，不会因为「安静了一会儿」就被让出去；
     // 只有 10 个号都被占满、又来了新人时，才回收最久没说话的那个。
     // 以前是「每换一次人就 ++ 一个新号」，序号只增不减，玩久了会叠到 K、L、M 甚至双字母。
-    const int NpcSlotN = 10;
+    const int NpcSlotN = 26;
     static readonly string[] NpcSlotKey = new string[NpcSlotN];
     static readonly long[] NpcSlotUs = new long[NpcSlotN];
     static long lastNpcUs = 0;
@@ -3462,14 +3462,19 @@ class Hud : Form
     // 只有号码全被占满、又来了新人时，才抢「最久没说话」的那个。编号因此永远在 A..NpcSlotN 之间。
     static int TakeNpcSlot(string key, long now)
     {
-        int lru = 0, free = -1;
+        const long expireUs = 90000000L;   // 90 秒没再开口的号才算「走了」，可以让给别人
+        int free = -1, exp = -1, lru = -1;
         for (int i = 0; i < NpcSlotN; i++)
         {
             if (NpcSlotKey[i] == key) { NpcSlotUs[i] = now; return i; }
             if (NpcSlotKey[i] == null) { if (free < 0) free = i; }
-            else if (NpcSlotUs[i] < NpcSlotUs[lru]) lru = i;
+            else
+            {
+                if (now - NpcSlotUs[i] > expireUs && (exp < 0 || NpcSlotUs[i] < NpcSlotUs[exp])) exp = i;
+                if (lru < 0 || NpcSlotUs[i] < NpcSlotUs[lru]) lru = i;
+            }
         }
-        int s = free >= 0 ? free : lru;
+        int s = free >= 0 ? free : (exp >= 0 ? exp : lru);
         NpcSlotKey[s] = key;
         NpcSlotUs[s] = now;
         return s;
