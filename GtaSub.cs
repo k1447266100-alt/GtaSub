@@ -1187,6 +1187,9 @@ static class Style
     // 两路同时说话各有各的行，互不顶掉。关掉就是老行为（只显示一路）。
     public static bool MultiLane = true;
     // 警用车道已整个移除：警电台北上只走牌匾（卡片下方那条）+ 额外普通字幕条
+    // 路人识别强度：0 宽松(-65dB) / 1 标准(-57dB) / 2 严格(-50dB)，写进 npc 库的 silence_db。
+    // 只影响 npc 这一路：人走远、声音衰减到阈值以下就整窗判静音，不再出新句。
+    public static int NpcGain = 1;
     // 识别步长（秒）：引擎每隔多久拿一个音频窗口去匹配。0.25 最快也最费 CPU，1.0 最省但出字慢半拍
     public static double EngineStep = 0.25;
     // 电台单独一路的步长：电台一直在播报，默认比另外两路快（0.5 秒）
@@ -6698,6 +6701,7 @@ class SettingsForm : Form
     CheckBox musOn, musEn, musEnScroll, autoGame, capOn, exitWithGame, runStartup, policeOn, autoScale, checkLibs;
     CheckBox hideEnCb;
     RadioButton stepR025, stepR05, stepR10;
+    RadioButton npcGainA, npcGainB, npcGainC;   // 路人识别强度：宽松 / 标准 / 严格
     Label stepHint;
         CheckBox policeExtra, polCapOn, polStatusOn;
     Button policeCapBtn;
@@ -7347,7 +7351,7 @@ class SettingsForm : Form
 
         // 识别分支：五路各自开关，关掉哪路哪路就不再上屏（引擎照常在跑，只是不画）
         // 这一组和开机/联动一起收进「设置…」弹窗，主窗口只留字幕/歌词/警情三块
-        var gb = new GroupBox { Text = "识别分支（单独关掉吵的那一路）", Left = 14, Top = 588, Width = 572, Height = 186 };
+        var gb = new GroupBox { Text = "识别分支（单独关掉吵的那一路）", Left = 14, Top = 588, Width = 572, Height = 212 };
         gbBox = gb;
         brRadio = new CheckBox { Text = "电台播音", Left = 18, Top = 24, Width = 118, Height = 26, Checked = Style.BrRadio };
         brNpc = new CheckBox { Text = "路人闲聊", Left = 150, Top = 24, Width = 118, Height = 26, Checked = Style.BrNpc };
@@ -7387,10 +7391,31 @@ class SettingsForm : Form
         // 采集端要不要先下混：杜比/空间音效会把对白散到环绕和高度声道，这里混成一路才听得清；
         // 但老版本是原样多声道交给引擎，某些机器（尤其虚拟声卡、双声道上混成 7.1 的）反而更准，
         // 所以留一个开关，关掉就回到 1.5.5 的行为。改动要重启 GtaSub 才生效（采集在启动时定格式）。
+        // 路人识别强度：只写 npc 库的 silence_db，别的库一概不碰
+        gb.Controls.Add(Lbl("路人识别", 18, 152, 72));
+        npcGainA = new RadioButton { Text = "宽松", Left = 94, Top = 148, Width = 70, Height = 24 };
+        npcGainB = new RadioButton { Text = "标准", Left = 166, Top = 148, Width = 70, Height = 24 };
+        npcGainC = new RadioButton { Text = "严格", Left = 238, Top = 148, Width = 70, Height = 24 };
+        npcGainA.Checked = Style.NpcGain <= 0;
+        npcGainC.Checked = Style.NpcGain >= 2;
+        npcGainB.Checked = Style.NpcGain == 1;
+        foreach (var rb in new[] { npcGainA, npcGainB, npcGainC })
+        {
+            gb.Controls.Add(rb);
+            rb.CheckedChanged += (s2, e) =>
+            {
+                if (loading) return;
+                Style.NpcGain = npcGainA.Checked ? 0 : (npcGainC.Checked ? 2 : 1);
+            };
+        }
+        tipBr.SetToolTip(npcGainA, "静音阈值 -65 dB（上游原值）：街对面、楼上、远处的路人说话也认。\n台词出得最全，但「人走远了字幕还在走」就是在这一档最容易遇到。");
+        tipBr.SetToolTip(npcGainB, "静音阈值 -57 dB：折中。走开一两步还认，再远就停。");
+        tipBr.SetToolTip(npcGainC, "静音阈值 -50 dB：只认身边的说话声，一转身就没字幕。\n代价是本来就小声的对话（街角、掩体后）会直接不出。\n三档都只改 npc 库，点「应用到引擎（重启）」才写进 engine.json 并重启识别。");
+
         downmixCb = new CheckBox
         {
             Text = "多声道智能下混（左右说话也不压；关掉＝原样多声道）",
-            Left = 18, Top = 150, Width = 530, Height = 24, Checked = Style.Downmix
+            Left = 18, Top = 178, Width = 530, Height = 24, Checked = Style.Downmix
         };
         gb.Controls.Add(downmixCb);
         tipBr.SetToolTip(downmixCb, "开着：本机先按每个声道当下的能量自适应混成单声道——左边的人说话就吃左边的声道，中置照旧，衰减只有包络平滑那一点（杜比 Atmos 那类设备必须开）\n关掉：原样把多声道交给引擎，1.5.5 以前的老行为，左右两侧的声音会被引擎的固定权重压掉 12~15 dB\n两种都要重启 GtaSub 才生效，日志会写当前用的是哪种");
@@ -8288,7 +8313,7 @@ class SettingsForm : Form
             int[,] pos = new int[,] {
                 {18,82,520,26}, {18,110,520,26}, {18,138,552,26}, {38,162,540,18},
                 {18,188,552,26}, {38,212,540,18}, {18,238,552,26}, {18,266,552,26},
-                {6,300,572,186}, {6,604,572,50} };
+                {6,300,572,212}, {6,604,572,50} };
             for (int i = 0; i < movers.Length; i++)
             {
                 f.Controls.Add(movers[i]);
@@ -8442,6 +8467,9 @@ class SettingsForm : Form
             if (npcTagNum != null) npcTagNum.Checked = Style.NpcTagStyle == 1;
             brRadio.Checked = Style.BrRadio;
         downmixCb.Checked = Style.Downmix;
+            if (npcGainA != null) npcGainA.Checked = Style.NpcGain <= 0;
+            if (npcGainC != null) npcGainC.Checked = Style.NpcGain >= 2;
+            if (npcGainB != null) npcGainB.Checked = Style.NpcGain == 1;
             brNpc.Checked = Style.BrNpc;
             brPolice.Checked = Style.PoliceOn;
             brMusic.Checked = Style.MusicOn;
@@ -8651,6 +8679,7 @@ class SettingsForm : Form
             Style.MultiLane = true;   // 多路同时显示固定开着
             Style.EngineStep = stepR025.Checked ? 0.25 : (stepR10.Checked ? 1.0 : 0.5);
             Style.EngineStepRadio = Style.EngineStep;   // 电台跟主档：选 0.25 时电台也 0.25
+            Style.NpcGain = npcGainA.Checked ? 0 : (npcGainC.Checked ? 2 : 1);
             Style.BrRadio = brRadio.Checked;
             Style.BrNpc = brNpc.Checked;
             // 警用 / 歌词 在「识别分支」和各自分组里各有一个勾，本来就指同一个开关：
@@ -8845,7 +8874,44 @@ static class Program
         return string.Join(",", done.ToArray());
     }
 
-    // 分支开关 → resources.json 里哪条库。改清单只改我们自己那份副本，
+    // 路人识别强度 → npc 库 engine.json 的 silence_db（宽松 -65 / 标准 -57 / 严格 -50）。
+    // 只碰 id == "npc" 那一条，别的库一个字都不动；首次改写前留 .bak-silence。
+    static string WriteNpcSilence(string resourcesPath, int gain)
+    {
+        var done = new List<string>();
+        try
+        {
+            if (string.IsNullOrEmpty(resourcesPath) || !File.Exists(resourcesPath)) return "";
+            double db = gain <= 0 ? -65.0 : (gain >= 2 ? -50.0 : -57.0);
+            string dir = Path.GetDirectoryName(resourcesPath);
+            var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var doc = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(resourcesPath, Encoding.UTF8));
+            object ro;
+            if (doc == null || !doc.TryGetValue("resources", out ro)) return "";
+            var arr = ro as System.Collections.IEnumerable;
+            if (arr == null) return "";
+            string val = db.ToString("0.#", CultureInfo.InvariantCulture);
+            foreach (var o in arr)
+            {
+                var d = o as Dictionary<string, object>;
+                if (d == null) continue;
+                string id = d.ContainsKey("id") ? Convert.ToString(d["id"], CultureInfo.InvariantCulture) : "";
+                string cfg = d.ContainsKey("config") ? Convert.ToString(d["config"], CultureInfo.InvariantCulture) : "";
+                if (cfg.Length == 0 || id != "npc") continue;
+                string f2 = Path.Combine(dir, cfg);
+                if (!File.Exists(f2)) continue;
+                string txt = File.ReadAllText(f2, Encoding.UTF8);
+                string bak = f2 + ".bak-silence";
+                if (!File.Exists(bak)) { try { File.WriteAllText(bak, txt, new UTF8Encoding(false)); } catch { } }
+                string nt = Regex.Replace(txt, "\"silence_db\"\\s*:\\s*-?[0-9.]+", "\"silence_db\": " + val);
+                if (nt != txt) { File.WriteAllText(f2, nt, new UTF8Encoding(false)); done.Add(id); }
+            }
+        }
+        catch (Exception ex) { Hud.Log("write npc silence failed: " + ex.Message); }
+        return string.Join(",", done.ToArray());
+    }
+
+    // 分支开关 → resources.json 里哪条库。改清单只改我们自己那份副本,改清单只改我们自己那份副本，
     // 不动官方 resources.json，免得把游戏里原生字幕一起关了。
     static bool BranchResourceOn(string id)
     {
@@ -9120,6 +9186,7 @@ static class Program
         
         ini["engine_step"] = Style.EngineStep.ToString("0.##", CultureInfo.InvariantCulture);
         ini["engine_step_radio"] = Style.EngineStepRadio.ToString("0.##", CultureInfo.InvariantCulture);
+        ini["npc_gain"] = Style.NpcGain.ToString(CultureInfo.InvariantCulture);
         ini["out_radio"] = Style.OutRadio.ToString(CultureInfo.InvariantCulture);
         ini["out_npc"] = Style.OutNpc.ToString(CultureInfo.InvariantCulture);
         ini["out_police"] = Style.OutPolice.ToString(CultureInfo.InvariantCulture);
@@ -9393,6 +9460,9 @@ static class Program
         // 电台不再单独固定 0.5 秒：跟用户选的那一档走（选 0.25 就是 0.25），
         // 老 ini 里的 engine_step_radio 只当兼容读取，读进来后直接对齐主档
         Style.EngineStepRadio = Style.EngineStep;
+        Style.NpcGain = LoadI(ini, "npc_gain", 1);
+        if (Style.NpcGain < 0) Style.NpcGain = 0;
+        if (Style.NpcGain > 2) Style.NpcGain = 2;
         // 描边粗细：没配过就是 1px（跟老版本观感一致）
         Style.OutRadio = Style.ParsePx(Get(ini, "out_radio", "1"), 1f);
         Style.OutNpc = Style.ParsePx(Get(ini, "out_npc", "1"), 1f);
@@ -9961,6 +10031,8 @@ static class Program
                 engineRes[0] = mp;
                 string stepLibs = WriteEngineStep(resources, Style.EngineStep, Style.EngineStepRadio);
                 if (stepLibs.Length > 0) tell("识别步长 " + Style.EngineStep.ToString("0.##", CultureInfo.InvariantCulture) + " 秒已写入 " + stepLibs);
+                string npcLib = WriteNpcSilence(resources, Style.NpcGain);
+                if (npcLib.Length > 0) tell("路人识别强度已写入 " + npcLib);
                 if (worker != null)
                 {
                     stopEngine();
