@@ -78,6 +78,8 @@ static class Win32
     public const int WS_EX_NOACTIVATE = 0x08000000;
     public const int WS_EX_TOPMOST = 0x00000008;
     public const uint MOD_SHIFT = 0x0004;
+    public const uint MOD_CONTROL = 0x0002;
+    public const uint MOD_ALT = 0x0001;
     public const uint MOD_NOREPEAT = 0x4000;
 }
 
@@ -1187,6 +1189,8 @@ static class Style
     // 两路同时说话各有各的行，互不顶掉。关掉就是老行为（只显示一路）。
     public static bool MultiLane = true;
     // 警用车道已整个移除：警电台北上只走牌匾（卡片下方那条）+ 额外普通字幕条
+    // 路人锁定键：按一下只显示当前这句的说话人，再按解锁（必须带修饰键，避免抢单键）
+    public static string NpcLockKey = "Shift+F12";
     // 路人识别强度：0 宽松(-65dB) / 1 标准(-57dB) / 2 严格(-50dB)，写进 npc 库的 silence_db。
     // 只影响 npc 这一路：人走远、声音衰减到阈值以下就整窗判静音，不再出新句。
     public static int NpcGain = 1;
@@ -1750,6 +1754,7 @@ class Hud : Form
     public static event Action ToggleMusic;
     public static event Action ToggleMusicEn;
     public static event Action ToggleCaptions;
+    public static Action ReloadNpcLockKey;   // 设置里改完锁定键，让 HUD 重新注册
     public static event Action ToggleFollow;
     public static event Action PreviewAll;   // Shift+F6：把所有字幕条同时放出来看冲突
 
@@ -2339,7 +2344,8 @@ class Hud : Form
             bool r5 = Win32.RegisterHotKey(Handle, HOTKEY_ID + 4, Win32.MOD_SHIFT | Win32.MOD_NOREPEAT, 0x7A /*F11 英文歌词*/);
             bool r6 = Win32.RegisterHotKey(Handle, HOTKEY_ID + 5, Win32.MOD_SHIFT | Win32.MOD_NOREPEAT, 0x75 /*F6 全部字幕演示*/);
             bool r7 = Win32.RegisterHotKey(Handle, HOTKEY_ID + 6, Win32.MOD_SHIFT | Win32.MOD_NOREPEAT, 0x74 /*F5 布局模式*/);
-            Log("hotkey reg F8=" + r2 + " F9=" + r3 + " F10=" + r4 + " F11=" + r5 + " F6=" + r6 + " F5=" + r7);
+            bool r8 = RegisterNpcLock();
+            Log("hotkey reg F8=" + r2 + " F9=" + r3 + " F10=" + r4 + " F11=" + r5 + " F6=" + r6 + " F5=" + r7 + " 锁定键(" + Style.NpcLockKey + ")=" + r8);
             CreateTray();
         }
         AttachLayoutMouse();
@@ -2686,6 +2692,55 @@ class Hud : Form
         }
     }
 
+    // 把 "Shift+F12" 这类字符串拆成 RegisterHotKey 要的修饰键 + 虚拟键
+    static bool ParseHotkey(string s, out uint mods, out uint vk)
+    {
+        mods = 0; vk = 0;
+        if (string.IsNullOrEmpty(s)) return false;
+        foreach (var rawPart in s.Split('+'))
+        {
+            string p = rawPart.Trim();
+            if (p.Length == 0) continue;
+            if (p.Equals("Shift", StringComparison.OrdinalIgnoreCase)) mods |= Win32.MOD_SHIFT;
+            else if (p.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) || p.Equals("Control", StringComparison.OrdinalIgnoreCase)) mods |= Win32.MOD_CONTROL;
+            else if (p.Equals("Alt", StringComparison.OrdinalIgnoreCase)) mods |= Win32.MOD_ALT;
+            else
+            {
+                Keys k;
+                if (!Enum.TryParse<Keys>(p, true, out k) || k == Keys.None) return false;
+                vk = (uint)k;
+            }
+        }
+        return vk != 0;
+    }
+
+    // 按当前配置重新注册锁定键（改键后立刻生效，不用重启）
+    public bool RegisterNpcLock()
+    {
+        try { Win32.UnregisterHotKey(Handle, HOTKEY_ID + 7); } catch { }
+        uint mods, vk;
+        if (!ParseHotkey(Style.NpcLockKey, out mods, out vk)) return false;
+        return Win32.RegisterHotKey(Handle, HOTKEY_ID + 7, mods | Win32.MOD_NOREPEAT, vk);
+    }
+
+    // 锁定 / 解锁：锁的时候记下当前这句的说话人，之后只放行他
+    public void ToggleNpcLock()
+    {
+        if (npcLockKey.Length > 0)
+        {
+            Log("npc lock off (was " + npcLockKey + ")");
+            npcLockKey = "";
+            return;
+        }
+        if (voiceKey.Length > 0)
+        {
+            npcLockKey = voiceKey;
+            npcLockUs = Worker.NowUs();
+            Log("npc lock on v=" + voiceKey + " t=" + line1);
+        }
+        else Log("npc lock: 当前这句没有声音身份，锁不了（引擎没给 voice）");
+    }
+
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_HOTKEY)
@@ -2726,6 +2781,10 @@ class Hud : Form
             {
                 ToggleLayout();
             }
+            else if (id == HOTKEY_ID + 7)
+            {
+                ToggleNpcLock();
+            }
         }
         base.WndProc(ref m);
     }
@@ -2752,6 +2811,20 @@ class Hud : Form
         else { line1 = zh.Length > 0 ? zh : en; line2 = ""; }
         speaker = speakerTag ?? "";
         voiceKey = voiceId ?? "";
+        // 锁定了某个说话人：只放行他的路人字幕，别人直接吞掉；他 15 秒不出声就自动解锁
+        if (npcLockKey.Length > 0)
+        {
+            if (Worker.NowUs() - npcLockUs > 15000000L)
+            {
+                Log("npc lock timeout v=" + npcLockKey);
+                npcLockKey = "";
+            }
+            else if (IsNpcSpeaker(speaker))
+            {
+                if (voiceKey != npcLockKey) return;
+                npcLockUs = Worker.NowUs();
+            }
+        }
         untilUs = until;
         // 识别常常在句子快说完时才确认，valid_until 只剩零点几秒，字幕一闪就没了；
         // 给每句一个最短显示时长，保证人眼读得完
@@ -3441,6 +3514,9 @@ class Hud : Form
     string npcLetter = "";
     int npcSlot = -1;
     static int npcTagTurn = -1;
+    // 锁定的说话人（voice 别名）；非空时只放行他一个人的路人字幕
+    string npcLockKey = "";
+    long npcLockUs = 0;
     static readonly Color[] NpcTagPalette = new Color[] {
         Color.FromArgb(247, 230, 165),   // 暖黄（原来的路人色）
         Color.FromArgb(168, 226, 255),   // 天蓝
@@ -6702,6 +6778,7 @@ class SettingsForm : Form
     CheckBox hideEnCb;
     RadioButton stepR025, stepR05, stepR10;
     RadioButton npcGainA, npcGainB, npcGainC;   // 路人识别强度：宽松 / 标准 / 严格
+    TextBox npcLockKeyBox;                       // 锁定说话人的热键
     Label stepHint;
         CheckBox policeExtra, polCapOn, polStatusOn;
     Button policeCapBtn;
@@ -7351,7 +7428,7 @@ class SettingsForm : Form
 
         // 识别分支：五路各自开关，关掉哪路哪路就不再上屏（引擎照常在跑，只是不画）
         // 这一组和开机/联动一起收进「设置…」弹窗，主窗口只留字幕/歌词/警情三块
-        var gb = new GroupBox { Text = "识别分支（单独关掉吵的那一路）", Left = 14, Top = 588, Width = 572, Height = 212 };
+        var gb = new GroupBox { Text = "识别分支（单独关掉吵的那一路）", Left = 14, Top = 588, Width = 572, Height = 240 };
         gbBox = gb;
         brRadio = new CheckBox { Text = "电台播音", Left = 18, Top = 24, Width = 118, Height = 26, Checked = Style.BrRadio };
         brNpc = new CheckBox { Text = "路人闲聊", Left = 150, Top = 24, Width = 118, Height = 26, Checked = Style.BrNpc };
@@ -7411,6 +7488,41 @@ class SettingsForm : Form
         tipBr.SetToolTip(npcGainA, "静音阈值 -65 dB（上游原值）：街对面、楼上、远处的路人说话也认。\n台词出得最全，但「人走远了字幕还在走」就是在这一档最容易遇到。");
         tipBr.SetToolTip(npcGainB, "静音阈值 -57 dB：折中。走开一两步还认，再远就停。");
         tipBr.SetToolTip(npcGainC, "静音阈值 -50 dB：只认身边的说话声，一转身就没字幕。\n代价是本来就小声的对话（街角、掩体后）会直接不出。\n三档都只改 npc 库，点「应用到引擎（重启）」才写进 engine.json 并重启识别。");
+
+        // 锁定键：点一下框，再按想要的组合键就改；只允许带 Shift/Ctrl/Alt
+        gb.Controls.Add(Lbl("锁定键", 18, 210, 72));
+        npcLockKeyBox = new TextBox
+        {
+            Left = 94, Top = 208, Width = 150, Height = 24, ReadOnly = true,
+            Text = Style.NpcLockKey, BackColor = Color.White, TextAlign = HorizontalAlignment.Center
+        };
+        gb.Controls.Add(npcLockKeyBox);
+        var lockHint = new Label
+        {
+            Text = "（点框后按新组合键；锁定期间只显示他一个人）",
+            Left = 250, Top = 212, Width = 300, Height = 20, AutoSize = false,
+            Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.Gray
+        };
+        gb.Controls.Add(lockHint);
+        tipBr.SetToolTip(npcLockKeyBox,
+            "按这个键＝锁定当前正在说话的那个路人：之后只显示他的字幕，别人一律不出，再按一次解锁；\n"
+            + "他 15 秒不说话也会自动解锁。\n"
+            + "句子是引擎按「场景+角色」认人的，所以同一个人换到别的场景会被当成新身份，锁就自然失效了。");
+        npcLockKeyBox.KeyDown += (s2, e) =>
+        {
+            e.SuppressKeyPress = true;
+            e.Handled = true;
+            if (e.KeyCode == Keys.ShiftKey || e.KeyCode == Keys.ControlKey || e.KeyCode == Keys.Menu) return;
+            string mods = "";
+            if ((e.Modifiers & Keys.Shift) != 0) mods += "Shift+";
+            if ((e.Modifiers & Keys.Control) != 0) mods += "Ctrl+";
+            if ((e.Modifiers & Keys.Alt) != 0) mods += "Alt+";
+            if (mods.Length == 0 || e.KeyCode == Keys.None) { npcLockKeyBox.Text = "要带 Shift/Ctrl/Alt"; return; }
+            string full = mods + e.KeyCode.ToString();
+            Style.NpcLockKey = full;
+            npcLockKeyBox.Text = full;
+            Hud.Log("npc lock key -> " + full);
+        };
 
         downmixCb = new CheckBox
         {
@@ -8313,7 +8425,7 @@ class SettingsForm : Form
             int[,] pos = new int[,] {
                 {18,82,520,26}, {18,110,520,26}, {18,138,552,26}, {38,162,540,18},
                 {18,188,552,26}, {38,212,540,18}, {18,238,552,26}, {18,266,552,26},
-                {6,300,572,212}, {6,604,572,50} };
+                {6,300,572,240}, {6,604,572,50} };
             for (int i = 0; i < movers.Length; i++)
             {
                 f.Controls.Add(movers[i]);
@@ -8680,6 +8792,8 @@ class SettingsForm : Form
             Style.EngineStep = stepR025.Checked ? 0.25 : (stepR10.Checked ? 1.0 : 0.5);
             Style.EngineStepRadio = Style.EngineStep;   // 电台跟主档：选 0.25 时电台也 0.25
             Style.NpcGain = npcGainA.Checked ? 0 : (npcGainC.Checked ? 2 : 1);
+            var rl = Hud.ReloadNpcLockKey;
+            if (rl != null) { try { rl(); } catch { } }
             Style.BrRadio = brRadio.Checked;
             Style.BrNpc = brNpc.Checked;
             // 警用 / 歌词 在「识别分支」和各自分组里各有一个勾，本来就指同一个开关：
@@ -9187,6 +9301,7 @@ static class Program
         ini["engine_step"] = Style.EngineStep.ToString("0.##", CultureInfo.InvariantCulture);
         ini["engine_step_radio"] = Style.EngineStepRadio.ToString("0.##", CultureInfo.InvariantCulture);
         ini["npc_gain"] = Style.NpcGain.ToString(CultureInfo.InvariantCulture);
+        ini["npc_lock_key"] = Style.NpcLockKey;
         ini["out_radio"] = Style.OutRadio.ToString(CultureInfo.InvariantCulture);
         ini["out_npc"] = Style.OutNpc.ToString(CultureInfo.InvariantCulture);
         ini["out_police"] = Style.OutPolice.ToString(CultureInfo.InvariantCulture);
@@ -9461,6 +9576,8 @@ static class Program
         // 老 ini 里的 engine_step_radio 只当兼容读取，读进来后直接对齐主档
         Style.EngineStepRadio = Style.EngineStep;
         Style.NpcGain = LoadI(ini, "npc_gain", 1);
+        string npcLockCfg = Get(ini, "npc_lock_key", "Shift+F12");
+        if (!string.IsNullOrEmpty(npcLockCfg)) Style.NpcLockKey = npcLockCfg;
         if (Style.NpcGain < 0) Style.NpcGain = 0;
         if (Style.NpcGain > 2) Style.NpcGain = 2;
         // 描边粗细：没配过就是 1px（跟老版本观感一致）
@@ -10203,6 +10320,10 @@ static class Program
                 Style.Raise();
                 try { settings.SyncFromStyle(); } catch { }
                 Say("英文字幕（字幕+歌词）: " + (Style.MusicEn ? "开" : "关"));
+            };
+            Hud.ReloadNpcLockKey += () =>
+            {
+                try { h.RegisterNpcLock(); } catch { }
             };
             Hud.ToggleCaptions += () =>
             {
