@@ -2788,6 +2788,13 @@ class Hud : Form
         bool same = old1 == line1 && old2 == line2 && (line1.Length > 0 || line2.Length > 0);
         if (same) return;
         if (IsNpcSpeaker(speaker)) PickNpcTag(line1);
+        if (speaker.Length > 0)
+        {
+            string _tt = line1 ?? "";
+            if (_tt.Length > 18) _tt = _tt.Substring(0, 18);
+            NpcTrace("[句] spk=" + speaker + " v=" + (voiceKey.Length > 0 ? voiceKey : "-")
+                + " tag=" + npcLetter + " t=" + _tt);
+        }
         // 警用电台还在播就记一笔：状态卡靠这个判断「事件还没结束」，别让卡片先于播报退场
         if ((PoliceMode == 1 || PoliceMode == 2) && (line1.Length > 0 || line2.Length > 0)) lastPlateTalkUs = Worker.NowUs();   // 牌匾/额外条/警用车道都算播报还在
         lastChangeUs = Worker.NowUs();
@@ -3456,6 +3463,17 @@ class Hud : Form
         if (Style.NpcTagStyle == 1) return (ix + 1).ToString();
         if (ix < 26) return ((char)((int)'A' + ix)).ToString();
         return ((char)((int)'A' + ix % 26)).ToString() + (ix / 26 + 1).ToString();
+    }
+
+    // 路人字幕追踪日志（临时诊断用）：每句一行，方便核对「没听见声音却还在出字幕」
+    internal static void NpcTrace(string s)
+    {
+        try
+        {
+            File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "npc-trace.log"),
+                DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + "\r\n");
+        }
+        catch { }
     }
 
     // 取一个编号槽位：同一个人（同一个 voice 别名）永远拿回原来那个号，中间停顿多久都不让；
