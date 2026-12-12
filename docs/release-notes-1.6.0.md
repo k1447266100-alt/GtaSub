@@ -54,3 +54,7 @@
 | 网盘：`GtaSub_1.6.0_全量.zip` | 主程序 + 引擎 + 四库齐全，解压即用 |
 
 覆盖前先退出正在运行的 GtaSub。校验和见仓库 `docs/SHA256SUMS.txt`。
+
+警察库（3.13 GB）和全量包（3.38 GB）超过 GitHub 附件 2 GB 上限，只能在网盘下载：
+
+**夸克网盘**（全套都在）：https://pan.quark.cn/s/0ab25aa886d8 　提取码：`S9VB`
