@@ -57,6 +57,7 @@ static class Win32
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_SHOWWINDOW = 0x0040;
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -80,6 +81,38 @@ static class Win32
     public const uint MOD_SHIFT = 0x0004;
     public const uint MOD_CONTROL = 0x0002;
     public const uint MOD_ALT = 0x0001;
+
+    // 低级鼠标钩子：RegisterHotKey 只认键盘，鼠标侧键只能这么接
+    public const int WH_MOUSE_LL = 14;
+    public const int WH_KEYBOARD_LL = 13;
+    public const int WM_KEYDOWN = 0x0100;
+    public const int WM_KEYUP = 0x0101;
+    public const int WM_SYSKEYDOWN = 0x0104;
+    public const int WM_SYSKEYUP = 0x0105;
+    public const int WM_MBUTTONDOWN = 0x0207;
+    public const int WM_MBUTTONUP = 0x0208;
+    public const int WM_XBUTTONUP = 0x020C;
+    public const int WM_XBUTTONDOWN = 0x020B;
+    public const int WM_RBUTTONDOWN = 0x0204;
+    public const int WM_RBUTTONUP = 0x0205;
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData; public uint flags; public uint time; public IntPtr dwExtraInfo; }
+    public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KBDLLHOOKSTRUCT { public uint vkCode; public uint scanCode; public uint flags; public uint time; public IntPtr dwExtraInfo; }
+    public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")]
+    public static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")]
+    public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
+    public static extern IntPtr GetModuleHandle(string lpModuleName);
     public const uint MOD_NOREPEAT = 0x4000;
 }
 
@@ -580,6 +613,32 @@ class Loopback : IDisposable
                         dmAmp[c] = a;
                         if (a > maxA) maxA = a;
                     }
+                    // 方位：用刚算好的各声道 RMS 直接给比值，不额外扫样本
+                    {
+                        float L = 0, R = 0, C = 0, BL = 0, BR = 0, SL = 0, SR = 0;
+                        if (nc >= 2) { L = dmAmp[0]; R = dmAmp[1]; }
+                        if (nc >= 3) C = dmAmp[2];
+                        if (nc >= 5) { BL = dmAmp[4]; BR = dmAmp[5]; }
+                        if (nc >= 8) { SL = dmAmp[6]; SR = dmAmp[7]; }
+                        // 用能量（平方）比，小声音那侧才不会被放大
+                        float el = L * L + 0.5f * BL * BL + 0.6f * SL * SL;
+                        float er = R * R + 0.5f * BR * BR + 0.6f * SR * SR;
+                        float ef = C * C + L * L + R * R;
+                        float eb = BL * BL + BR * BR + SL * SL + SR * SR;
+                        if (el + er > 1e-9f && ef + eb > 1e-9f)
+                            Hud.PushPan((er - el) / (er + el), ef / (ef + eb));
+                        // 音乐来源画像：左右声道电平差（dB，取绝对值）+ 直达份额
+                        float tot = 0f;
+                        for (int c = 0; c < nc; c++) tot += dmAmp[c] * dmAmp[c];
+                        if (tot > 1e-9f && nc >= 2)
+                        {
+                            float eL2 = dmAmp[0] * dmAmp[0], eR2 = dmAmp[1] * dmAmp[1];
+                            float eC2 = nc >= 3 ? dmAmp[2] * dmAmp[2] : 0f;
+                            if (eL2 + eR2 > 1e-9f)
+                                Hud.PushMusicEnv(Math.Abs(10f * (float)Math.Log10((eL2 + 1e-9f) / (eR2 + 1e-9f))),
+                                                 (eL2 + eR2 + eC2) / tot);
+                        }
+                    }
                     // 低噪底不参与：只有超过本包最响声道 12% 的才算「在响」
                     for (int c = 0; c < nc; c++)
                         dmTmp[c] = dmAmp[c] > maxA * 0.12f ? (float)dmW[c] * dmAmp[c] : 0f;
@@ -958,6 +1017,9 @@ class Worker
                 else if (e == "error") { if (OnStatus != null) OnStatus("引擎错误: " + Str(obj, "message")); }
                 else if (e == "caption")
                 {
+                    // 严格档不出联想：引擎没听清时按上下文补的句子，audio_id 带 npc-prediction: 前缀，直接丢掉
+                    if (Style.NpcGain == 2 && Str(obj, "audio_id").StartsWith("npc-prediction:", StringComparison.Ordinal))
+                        continue;
                     string src = Str(obj, "source"), tr = Str(obj, "translation");
                     string spk = Str(obj, "speaker");
                     string kind = Str(obj, "source_kind");
@@ -974,7 +1036,17 @@ class Worker
                     object v;
                     if (obj.TryGetValue("valid_until_us", out v) && v != null)
                         long.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), out until);
-                    if (OnCaption != null) OnCaption(src, tr, until, spk, kind, ParseChannels(obj), Str(obj, "voice"));
+                    string vk = Str(obj, "voice");
+                    if (vk.Length == 0)
+                    {
+                        string aid = Str(obj, "audio_id");
+                        // 引擎有时把 audio_id 塞成数组（["npc","audio_xxx"]），转成字符串会带方括号引号
+                        var mm = Regex.Match(aid ?? "", @"audio_[0-9a-zA-Z]+_[0-9a-zA-Z]+");
+                        if (mm.Success) aid = mm.Value;
+                        if (aid.StartsWith("npc-prediction:", StringComparison.Ordinal)) aid = aid.Substring(aid.LastIndexOf(':') + 1);
+                        if (aid.Length > 0) vk = Hud.LookupVoice(aid);
+                    }
+                    if (OnCaption != null) OnCaption(src, tr, until, spk, kind, ParseChannels(obj), vk);
                 }
                 else if (e == "music")
                 {
@@ -1123,6 +1195,8 @@ static class Style
     public static Color SpeakerColor = Color.FromArgb(243, 141, 189);   // 原生「电台：」粉 #F38DBD
 
     public static bool MusicOn = true;
+    // 歌词只显示自己播放的音乐（车载电台/随身听）。街上店里别人放的歌不出词。
+    public static bool MusicOwnOnly = false;
     public static bool MusicEn = true;        // 歌词里是否显示英文原句（关掉只留中文译文）
     public static bool CaptionsOn = true;     // 字幕总开关（Shift+F7 或设置里的勾选）
     // 识别分支：每一路单独开关（关掉就不再往 HUD 送，引擎照样在跑）
@@ -1139,6 +1213,10 @@ static class Style
     public static int MusicSize = 37;
     public static string MusicSide = "right"; // right / left
     public static bool MusicEnScroll = true;  // 歌词英文一句到底放不下时：true=横向滚动，false=缩一点后截断（不滚）
+    public static bool MusicFixedBox = true;  // 歌词固定框：框高不随句子长短变，中文长句按时间轴分页
+    public static int MusicBoxLines = 3;      // 固定框里中文最多几行（1~3），默认 3 行：128 字才分 2 页
+    public static int MusicGap = 0;           // 本句与上下句之间的额外行距（%，相对一个歌词行高，-40~80）
+    public static int MusicArc = 30;          // 上下句的弧度（0 = 直排；模仿圆形轮盘，越往两端越往中间包）
     public static Color MusicColor = Color.FromArgb(0, 255, 128);     // 本行歌词 #00FF80
     public static Color MusicPrevColor = Color.FromArgb(255, 255, 255);  // 上/下句歌词 #FFFFFF
     public static Color MusicTitleColor = Color.FromArgb(255, 255, 255); // 歌名/歌手 #FFFFFF
@@ -1147,7 +1225,9 @@ static class Style
     public static bool PoliceOn = true;       // 警情面板开关（警用电台字幕板 + 追捕状态卡）
     public static bool PoliceStatusOn = true; // 警用卡片（报告目视/载具/嫌犯/支援芯片那张状态卡）独立开关
     public static int PoliceSize = 16;        // 警情板中文基准字号（逻辑 px，和原生 pxCaption 对齐）
-    public static string PolicePos = "left";  // left / right
+    public static string PolicePos = "left";  // left / center / right：整块警情牌匾贴屏幕哪边
+    public static int PoliceCardW = 0;        // 状态卡固定宽（逻辑 px，0 = 跟内容自动）：定了宽，字多字少卡片都不伸缩
+    public static string PoliceCardAlign = "left";  // 卡片/事件条/下方字幕在框内靠哪边：left / center / right
     public static string SubSide = "center";  // 字幕横向锚点：center / left / right（贴左、贴右）
     public static int SubShiftX = 0;          // 字幕水平微调（占屏宽百分比，正=右）
     public static int SubShiftY = 0;          // 字幕垂直微调（占屏高百分比，正=下）
@@ -1191,6 +1271,9 @@ static class Style
     // 警用车道已整个移除：警电台北上只走牌匾（卡片下方那条）+ 额外普通字幕条
     // 路人锁定键：按一下只显示当前这句的说话人，再按解锁（必须带修饰键，避免抢单键）
     public static string NpcLockKey = "Shift+F12";
+    // 方位聚焦键：按住够久才进聚焦，松开退出。车上 / 车下是两套动作，分两个键
+    public static string FocusKey = "RButton";       // 步行
+    public static string FocusKeyCar = "";           // 车上（留空＝跟步行同一个键）
     // 路人识别强度：0 宽松(-65dB) / 1 标准(-57dB) / 2 严格(-50dB)，写进 npc 库的 silence_db。
     // 只影响 npc 这一路：人走远、声音衰减到阈值以下就整窗判静音，不再出新句。
     public static int NpcGain = 1;
@@ -1216,13 +1299,16 @@ static class Style
     public static int PoliceCapAlpha = 100;  // 单独透明度 0..100
     public static int PoliceCapShiftX = 0;   // 单独左右，-100..100
     public static int PoliceCapShiftY = 0;   // 单独上下，-100..100
+    // 卡片下方那条字幕要不要从卡片里拆出去：拆出去以后它是独立的一条窗口，
+    // 位置/缩放全归自己（lane_cap），卡片大小、对齐、位置怎么变都不牵动它
+    public static bool PoliceCapSplit = false;
     public static string LauncherCmd = "";    // 启动器 cmd（随游戏一起打开时往里写一行）
     public static bool HookWanted = false;    // 用户勾过「随游戏一起打开」：启动器脚本被更新覆盖后自动补回
 
     // ---------------- 布局：每条车道自己的位置和缩放 ----------------
     // 布局模式（Shift+F5）里用鼠标拖出来就记在这里，key 见 Style.LayoutKeys。
     // Free 存的是窗口中心点（屏幕像素），Zoom 是百分比（100 = 原样）。
-    public static readonly string[] LayoutKeys = new string[] { "main", "npc", "police", "extra0", "extra1", "extra2", "lane_npc", "lane_npc2", "music" };
+    public static readonly string[] LayoutKeys = new string[] { "main", "npc", "police", "extra0", "extra1", "extra2", "lane_npc", "lane_npc2", "lane_cap", "music" };
     public static readonly Dictionary<string, Point> Free = new Dictionary<string, Point>();
     public static readonly Dictionary<string, int> Zoom = new Dictionary<string, int>();
     public static Point? FreeOf(string k)
@@ -1242,19 +1328,21 @@ static class Style
     // 拖出来的「左上角 + 当时宽度」：卡片宽度随内容变（长通报、支援 chip），
     // 只按中心锚定就会左右窜，所以额外记一份边锚，宽度变化时只朝另一边长。
     public static readonly Dictionary<string, string> Edge = new Dictionary<string, string>();
-    public static void SetEdge(string k, int l, int t, int w)
+    public static void SetEdge(string k, int l, int t, int w, int h = 0)
     {
         if (k == null || w < 100) return;   // 隐藏时的 1x1 占位帧不算
-        Edge[k] = l.ToString(CultureInfo.InvariantCulture) + "," + t.ToString(CultureInfo.InvariantCulture) + "," + w.ToString(CultureInfo.InvariantCulture);
+        string s = l.ToString(CultureInfo.InvariantCulture) + "," + t.ToString(CultureInfo.InvariantCulture) + "," + w.ToString(CultureInfo.InvariantCulture);
+        if (h > 0) s += "," + h.ToString(CultureInfo.InvariantCulture);
+        Edge[k] = s;
     }
     public static int[] EdgeOf(string k)
     {
         string s;
         if (k == null || !Edge.TryGetValue(k, out s)) return null;
         var pp = s.Split(',');
-        if (pp.Length != 3) return null;
-        var r = new int[3];
-        for (int i = 0; i < 3; i++)
+        if (pp.Length != 3 && pp.Length != 4) return null;
+        var r = new int[4];
+        for (int i = 0; i < pp.Length; i++)
             if (!int.TryParse(pp[i].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out r[i])) return null;
         return r;
     }
@@ -1337,6 +1425,13 @@ static class Style
             }
             catch { }
             if (pick == null) pick = screenNow != null ? screenNow : Screen.PrimaryScreen;
+            // Screen.FromHandle 遇到失效句柄会返回一块 DeviceName 空、Bounds 为 0x0 的"空屏"，
+            // 拿它算居中会得到负坐标，设置面板就飘到左上角去了。这里必须退回一块真实屏幕。
+            if (pick.Bounds.Width <= 1 || pick.Bounds.Height <= 1)
+            {
+                if (screenNow != null && screenNow.Bounds.Width > 1 && screenNow.Bounds.Height > 1) pick = screenNow;
+                if (pick == null || pick.Bounds.Width <= 1 || pick.Bounds.Height <= 1) pick = Screen.PrimaryScreen;
+            }
             if (screenNow == null || pick.Bounds != screenNow.Bounds)
             {
                 if (screenNow != null)
@@ -1409,7 +1504,7 @@ static class Style
             var f = FreeOf(lk);
             if (f.HasValue) SetFree(lk, f.Value.X + dx, f.Value.Y + dy);
             int[] eg = EdgeOf(lk);
-            if (eg != null) SetEdge(lk, eg[0] + dx, eg[1] + dy, eg[2]);
+            if (eg != null) SetEdge(lk, eg[0] + dx, eg[1] + dy, eg[2], eg[3]);
         }
         BindLane(lk, to);
     }
@@ -1694,10 +1789,138 @@ class MusicInfo
 
 // ---------------- 置顶透明 HUD ----------------
 
+// 布局拖动时的对齐参考线：一整块透明的全屏窗口，只画屏幕左右中线、上下中线。
+// 平时不显示，按住左键拖字幕条才出现；靠近并在线上停满 1 秒，线变粗变绿＝已吸附。
+class GuideForm : Form
+{
+    public static GuideForm Cur;
+    public int MidX, MidY;           // 全局桌面坐标（当前鼠标所在那块屏的十字中心）
+    public bool NearV, NearH;        // 手在阈值内，还没到 1 秒
+    public bool SnapV, SnapH;        // 已经吸上去了
+
+    public GuideForm()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        TopMost = true;
+        var vs = SystemInformation.VirtualScreen;
+        Bounds = vs;
+        BackColor = Color.Fuchsia;
+        TransparencyKey = Color.Fuchsia;   // 品红当透明色，线是实的，不抗锯齿就不会有黑边
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x20 | 0x80 | 0x08000000;    // TRANSPARENT | TOOLWINDOW | NOACTIVATE：点不到、不进任务栏、不抢焦点
+            return cp;
+        }
+    }
+
+    public void UpdateLines(int midX, int midY, bool nv, bool nh, bool sv, bool sh)
+    {
+        bool ch = MidX != midX || MidY != midY || NearV != nv || NearH != nh || SnapV != sv || SnapH != sh;
+        MidX = midX; MidY = midY; NearV = nv; NearH = nh; SnapV = sv; SnapH = sh;
+        if (ch) { try { Invalidate(); } catch { } }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var vs = SystemInformation.VirtualScreen;
+        int x = MidX - vs.Left, y = MidY - vs.Top;
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+        using (var pIdle = new Pen(Color.FromArgb(255, 120, 180, 255), 1))
+        using (var pSnap = new Pen(Color.FromArgb(255, 90, 240, 160), 3))
+        {
+            if (NearV || SnapV) e.Graphics.DrawLine(SnapV ? pSnap : pIdle, x, 0, x, ClientSize.Height);
+            if (NearH || SnapH) e.Graphics.DrawLine(SnapH ? pSnap : pIdle, 0, y, ClientSize.Width, y);
+        }
+    }
+
+    public static void ShowAt(int midX, int midY)
+    {
+        try
+        {
+            if (Cur == null) Cur = new GuideForm();
+            Cur.UpdateLines(midX, midY, false, false, false, false);
+            if (!Cur.Visible) Cur.Show();
+            Win32.SetWindowPos(Cur.Handle, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+        }
+        catch { }
+    }
+
+    public static void HideGuide()
+    {
+        try { if (Cur != null && Cur.Visible) Cur.Hide(); } catch { }
+    }
+}
+
 class Hud : Form
 {
     const int HOTKEY_ID = 0x5A5A;
     const int WM_HOTKEY = 0x0312;
+
+    // audio_id → 说话人身份。引擎侧只在「这一句匹配上库里那条」时才下发 voice，
+    // 实际跑起来大多为空，路人编号/颜色跟着乱跳、锁定也锁不上。
+    // 库里的 speaker_keys.json 是全覆盖的（35485 条 audio_id → 身份），这边自己查一份。
+    static Dictionary<string, string> _spkKeys;
+    static int _dbgAid;
+    public static string LookupVoice(string aid)
+    {
+        if (_dbgAid < 40) { _dbgAid++; Log("lookup aid=[" + aid + "]"); }
+        if (string.IsNullOrEmpty(aid)) return "";
+        if (_spkKeys == null)
+        {
+            _spkKeys = new Dictionary<string, string>(StringComparer.Ordinal);
+            string res = Program.ResourcesFile;
+            if (string.IsNullOrEmpty(res))
+            {
+                // 静态字段没填上就直接读 ini 里那一行（它是权威来源）
+                try
+                {
+                    string iniF = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "GtaSub.ini");
+                    if (File.Exists(iniF))
+                        foreach (var ln in File.ReadAllLines(iniF, Encoding.UTF8))
+                            if (ln.StartsWith("resources=", StringComparison.Ordinal)) { res = ln.Substring(10).Trim(); break; }
+                }
+                catch { }
+            }
+            Log("speaker_keys: res=[" + res + "]");
+            try
+            {
+                if (!string.IsNullOrEmpty(res))
+                {
+                    string f = Path.Combine(Path.GetDirectoryName(res), "npc", "speaker_keys.json");
+                    if (File.Exists(f))
+                    {
+                        var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                        var d = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(f, Encoding.UTF8));
+                        if (d != null)
+                            foreach (var kv in d)
+                            {
+                                string v = Convert.ToString(kv.Value, CultureInfo.InvariantCulture);
+                                if (!string.IsNullOrEmpty(v)) _spkKeys[kv.Key] = v;
+                            }
+                        Log("speaker_keys loaded " + _spkKeys.Count);
+                    }
+                    else Log("speaker_keys.json 不在: " + f);
+                }
+            }
+            catch (Exception ex) { Log("speaker_keys load failed: " + ex.ToString()); }
+        }
+        string s;
+        if (_spkKeys.TryGetValue(aid, out s) && !string.IsNullOrEmpty(s)) return s;
+        // 表里没这条：退回「这段录音」的身份（audio_xxx 前缀），同一段独白的句子共用一个号
+        int u = aid.LastIndexOf('_');
+        if (u > 0) return "f:" + aid.Substring(0, u);
+        return "";
+    }
 
     public static void Log(string s)
     {
@@ -1717,6 +1940,13 @@ class Hud : Form
     // 那一下在屏上就是卡片/字幕条闪一下
     void SizeToApplied(int fw, int fh, int l, int t)
     {
+        // 布局里正拖着这条：位置归手指管。渲染（警用副条每次都按锚点重算）一跑就会
+        // 把窗口拽回旧锚点，松手前又拖回来，看着就是来回抽搐。拖动期间直接不接管位置。
+        if (LayoutEdit && dragMove)
+        {
+            logW = fw; logH = fh; logL = l; logT = t; logSet = true;
+            return;
+        }
         int z = Style.ZoomOf(LaneKey);
         int zw = Math.Max(1, fw * z / 100), zh = Math.Max(1, fh * z / 100);
         logW = fw; logH = fh;
@@ -1879,6 +2109,7 @@ class Hud : Form
     public static Hud Current;
     public static Hud PoliceHud;      // 警情独立的第二条字幕条（牌匾 + 状态卡）
     public static Hud PoliceExtraHud; // 警用「普通字幕条」那条（第三条，可选）
+    public static Hud PoliceCapHud;   // 卡片下字幕「与卡片分离」后独立出来的那条（lane_cap）
     public int ExtraSlot;                       // 警用普通条是第几条（0 = 主，1/2 = 往上叠的备用条）
     public static readonly List<Hud> ExtraLanes = new List<Hud>();
     public static Hud NpcLaneHud;     // 路人/电话单独的车道（多线的第一条）
@@ -1908,12 +2139,21 @@ class Hud : Form
     //   左键拖动 = 挪位置，右键上下拖 = 缩放，滚轮 = 缩放，双击 = 恢复这一条的默认位置。
     // 位置/缩放存进 ini（free_xxx / zoom_xxx），下次启动照样生效。
     public static bool LayoutEdit;
+    static bool layoutPrevHidden;       // 进布局前 HUD 是不是收着的：退出时还原，别把「游戏不在」的状态弄丢
+    public static bool DemoPrevHidden;  // 同上，多路演示（Shift+F6）用
+    public static bool LayoutFeeding;   // 布局模式正在自己喂样例：这时放行，别的真实字幕一律吞掉
     public static Action LayoutSaved;      // 交给 Program 存 ini
 
     bool dragMove, dragSize;
     Point dragFrom;
     int dragWinLeft, dragWinTop;   // 拖动开始时的窗口左上角（拖动中只挪窗口，不重画）
+    // 参考线状态：靠近阈值后开始计时，停满 1 秒才吸附
+    bool guideNearV, guideNearH, guideSnapV, guideSnapH;
+    long guideNearVFrom, guideNearHFrom;
+    bool dragLoggedOnce;
     int dragZoom;
+    long dragLastUs;
+    long lastStuckLogUs;
     int appliedLeft, appliedTop, appliedW, appliedH;
     public string AppliedRect { get { return appliedLeft + "," + appliedTop + " " + appliedW + "x" + appliedH; } }
 
@@ -1927,6 +2167,26 @@ class Hud : Form
             if (PoliceMode == 2) return "extra" + ExtraSlot;
             if (PoliceMode == 3) return string.IsNullOrEmpty(LaneKind) ? "lane_npc" : ("lane_" + LaneKind);
             return "main";
+        }
+    }
+
+    // 只把一部分车道重画一遍（拖设置滑块时用）：scope = main / npc / police / all
+    // 一张 4K 字幕条位图就要几十毫秒，改一个透明度没必要把五六张全重画
+    public static void RefreshScope(string scope)
+    {
+        foreach (var x in AllHuds())
+        {
+            try
+            {
+                string k = x.LaneKey ?? "";
+                bool hit =
+                    scope == "all"
+                    || (scope == "main" && k == "main")
+                    || (scope == "npc" && k.StartsWith("lane_npc"))
+                    || (scope == "police" && (k == "police" || k == "lane_cap" || k.StartsWith("extra")));
+                if (hit) x.ApplyStyle();
+            }
+            catch { }
         }
     }
 
@@ -1952,14 +2212,47 @@ class Hud : Form
         catch { }
     }
 
+    // 演示卡的「一条条报过来」：每 1.2 秒多一行信息，走满 5 步停在满卡
+    static System.Windows.Forms.Timer DemoFillTimer;
+    public static void StartDemoFill()
+    {
+        StopDemoFill();
+        var t = new System.Windows.Forms.Timer { Interval = 1200 };
+        t.Tick += (s, e) =>
+        {
+            try
+            {
+                var ph = PoliceHud;
+                if (ph == null || !ph.DemoStatusOn) { StopDemoFill(); return; }
+                if (demoFill >= 7) { StopDemoFill(); return; }   // 塞满了就停，别一直空推
+                ph.DemoFillStep();
+            }
+            catch { StopDemoFill(); }
+        };
+        DemoFillTimer = t;
+        t.Start();
+    }
+    public static void StopDemoFill()
+    {
+        if (DemoFillTimer != null) { try { DemoFillTimer.Stop(); DemoFillTimer.Dispose(); } catch { } DemoFillTimer = null; }
+    }
+
     public static void ToggleLayout()
     {
         LayoutEdit = !LayoutEdit;
+        // 布局要铺样例：游戏不在（整块 HUD 收着）时也先把 HUD 放出来，否则样例全被收起状态拦住，
+        // 按 Shift+F5 看起来毫无反应。退出时还原成进来之前的样子。
+        if (LayoutEdit) { layoutPrevHidden = UserHidden; UserHidden = false; }
+        else { UserHidden = layoutPrevHidden; }
+        // 进出布局顺带开关 Ctrl+Z：进来按下就开始记，出去立刻放开，不占别人的撤销键
+        try { RegisterUndoKey(LayoutEdit); } catch { }
+        UndoStack.Clear();
         if (LayoutEdit)
         {
             // 自由布局就是「能随便摆位置的多路字幕演示」：主条、路人（两条）、警用卡片、
             // 警用副条、歌词面板全都贴一句样例放出来，每条给不一样的话和说话人，
             // 才分得清哪个框是哪一路。
+            LayoutFeeding = true;       // 下面这一串 ShowCaption 是布局自己在喂样例，别拦
             PreviewOwnerVisible = true;
             PreviewAdjust(true, true);
             EnsureLane("npc", Style.SubSize, Style.NpcPos);
@@ -1990,12 +2283,63 @@ class Hud : Form
                                "抱歉，我认错人了，你们继续。", until, "路人");
             }
             try { PreviewMusic(true); } catch { }
+
+            // 警用副条最多三条（叠放模式）：布局里把第 2、3 条也建出来各喂一句，
+            // 否则屏上永远只有 PoliceExtraHud 那一条，看不出叠放时的间距和顺序
+            for (int slot = 1; slot <= 2; slot++)
+            {
+                try
+                {
+                    var ex = (slot < ExtraLanes.Count && ExtraLanes[slot] != null)
+                        ? ExtraLanes[slot] : EnsureExtraLane(slot, Style.SubSize, Style.SubPos);
+                    if (ex != null)
+                    {
+                        ex.PreviewForce = true;
+                        ex.SetVisible(true);
+                        ex.ShowCaption(PreviewPolEn, PreviewPolZh + "（第 " + (slot + 1) + " 条）", until, "调度中心");
+                    }
+                }
+                catch { }
+            }
+
+            // 「与卡片分离」那条在布局里也得有框可拖：没建过就先建出来（它平时是跟着警情渲染才出现的）
+            if (Style.PoliceCapSplit && PoliceCapHud == null)
+            {
+                try { PoliceCapHud = EnsureLane("cap", Style.SubSize, Style.SubPos); } catch { }
+            }
+            // 布局模式不看开关：所有字幕条一律拉出来，关掉的那几路也临时给一条样例。
+            // 不然关着的框根本不出现，既拖不了，也看不出它到底多宽、和别条挤不挤。
+            foreach (var x in AllHuds())
+            {
+                try
+                {
+                    x.PreviewForce = true;
+                    x.SetVisible(true);
+                    if (x.PoliceMode == 1 && !x.HasRealStatus) { try { x.EnterDemoStatus(); } catch { } }
+                    if (((x.line1 ?? "") + (x.line2 ?? "")).Length == 0)
+                    {
+                        bool pol = x.PoliceMode != 0;
+                        string spk = pol ? "调度中心" : ((x.LaneKind == "npc" || x.LaneKind == "npc2") ? "路人" : "电台");
+                        x.ShowCaption(pol ? PreviewPolEn : PreviewEn, pol ? PreviewPolZh : PreviewZh, until, spk);
+                    }
+                }
+                catch { }
+            }
+
+            // 卡片从头长起：先只有头部，再按「位置 → 载具 → 嫌犯 → 外观 → 支援」一条条加满
+            StartDemoFill();
+            LayoutFeeding = false;      // 样例喂完了，之后真字幕不许再把它们顶掉
         }
         else
         {
+            LayoutFeeding = false;
             PreviewAdjust(false, false);
+            StopDemoFill();
+            GuideForm.HideGuide();
             try { PreviewMusic(false); } catch { }
             foreach (var x in Lanes) { if (x != null) { x.PreviewForce = false; try { x.ShowCaption("", "", 0); } catch { } } }
+            // 布局里给副条 2、3 喂的样例也得撤掉，否则它们挂着假句子，真字幕反而推不进来
+            foreach (var x in ExtraLanes) { if (x != null) { x.PreviewForce = false; try { x.ShowCaption("", "", 0); } catch { } } }
         }
         // 退出布局不能只 SetClickThrough + Render：Render 只换位图，既不动 z-order，
         // 也不改「这条到底该不该显示」的逻辑开关。布局里拖过框之后，真字幕再来时
@@ -2040,6 +2384,188 @@ class Hud : Form
         if (!LayoutEdit && LayoutSaved != null) { try { LayoutSaved(); } catch { } }
     }
 
+    // ---------------- 布局撤销（Ctrl+Z，只在布局模式里注册） ----------------
+    // 每次松手把「拖之前」的位置/缩放压进栈，Ctrl+Z 弹一个还原。
+    // 只在布局模式期间占用 Ctrl+Z，退出布局就注销，不会抢别的软件的撤销键。
+    static readonly List<string> UndoStack = new List<string>();
+    const int UNDO_HOTKEY_OFF = 8;
+
+    static void RegisterUndoKey(bool on)
+    {
+        try
+        {
+            Hud h = null;
+            for (int i = 0; i < Lanes.Count; i++) if (Lanes[i] != null) { h = Lanes[i]; break; }
+            if (h == null) return;
+            if (on) Win32.RegisterHotKey(h.Handle, HOTKEY_ID + UNDO_HOTKEY_OFF, Win32.MOD_CONTROL | Win32.MOD_NOREPEAT, 0x5A /*Z*/);
+            else Win32.UnregisterHotKey(h.Handle, HOTKEY_ID + UNDO_HOTKEY_OFF);
+        }
+        catch { }
+    }
+
+    void PushUndo(int l, int t, int w)
+    {
+        try
+        {
+            UndoStack.Add(LaneKey + "|" + l + "|" + t + "|" + Math.Max(1, w) + "|" + Style.ZoomOf(LaneKey));
+            if (UndoStack.Count > 40) UndoStack.RemoveAt(0);
+            Log("[拖动] 记一步可撤回 lane=" + LaneKey + " at=(" + l + "," + t + ") w=" + w);
+        }
+        catch { }
+    }
+
+    public static void UndoLayout()
+    {
+        if (!LayoutEdit) return;
+        if (UndoStack.Count == 0) { Log("[撤回] 没有可撤回的改动"); return; }
+        int idx = UndoStack.Count - 1;
+        string s = UndoStack[idx];
+        UndoStack.RemoveAt(idx);
+        string[] p = s.Split('|');
+        if (p.Length < 5) return;
+        int l, t, w, z;
+        if (!int.TryParse(p[1], out l) || !int.TryParse(p[2], out t)
+            || !int.TryParse(p[3], out w) || !int.TryParse(p[4], out z)) return;
+        string lane = p[0];
+        if (lane == "music")
+        {
+            // 歌词面板是另一个窗口类，单独还原
+            try
+            {
+                var mh = MusicHud.Current;
+                if (mh != null)
+                {
+                    Style.SetZoom("music", z);
+                    int mh2 = Math.Max(1, mh.Height);
+                    Style.SetFree("music", l + w / 2, t + mh2 / 2);
+                    mh.Render();
+                    Log("[撤回] lane=music -> (" + l + "," + t + ") w=" + w + " zoom=" + z + "%");
+                }
+            }
+            catch { }
+            if (LayoutSaved != null) { try { LayoutSaved(); } catch { } }
+            return;
+        }
+        Hud h = null;
+        foreach (var x in AllHuds()) { if (x != null && x.LaneKey == lane) { h = x; break; } }
+        if (h == null) { Log("[撤回] 找不到 lane=" + lane); return; }
+        h.UndoTo(l, t, w, z);
+        if (LayoutSaved != null) { try { LayoutSaved(); } catch { } }
+    }
+
+    void UndoTo(int l, int t, int w, int z)
+    {
+        try
+        {
+            Style.SetZoom(LaneKey, z);
+            int zu = Style.ZoomOf(LaneKey);
+            int puL = (int)Math.Round(destPadL * zu / 100.0), puR = (int)Math.Round(destPadR * zu / 100.0);
+            int puT = (int)Math.Round(destPadT * zu / 100.0), puB = (int)Math.Round(destPadB * zu / 100.0);
+            int cuW = Math.Max(1, w - puL - puR), cuH = Math.Max(1, appliedH - puT - puB);
+            WritePos(l, t, puL, puT, cuW, cuH);
+            appliedLeft = l; appliedTop = t;
+            dragMove = dragSize = false;
+            ApplyStyle();
+            Render();
+            Log("[撤回] lane=" + LaneKey + " -> (" + l + "," + t + ") w=" + w + " zoom=" + z + "%");
+        }
+        catch { }
+    }
+
+    // 位置写回：两条路人车道各记各的，拖哪条就记哪条（替换进来的字幕也沿用这条车道的位置）
+    void WritePos(int nx, int ny, int pl, int pt, int cw, int chh)
+    {
+        string k = LaneKey;
+        Style.SetFree(k, nx + pl + cw / 2, ny + pt + chh / 2);
+        // 边锚同时记下「拖动那一帧的内容宽 + 内容高」：宽给左右对齐用，高给上下居中用
+        try { Style.SetEdge(k, nx + pl, ny + pt, cw, chh); } catch { }
+    }
+
+    // 拖动中的定位 + 参考线吸附。MouseMove 和静止计时器都走这里：
+    // 鼠标停住不动就没有 MouseMove 事件，光靠事件永远等不到那 1 秒。
+    void DragApply()
+    {
+        if (!dragLoggedOnce)
+        {
+            dragLoggedOnce = true;
+            try { Log("[拖动] lane=" + LaneKey + " from=(" + dragWinLeft + "," + dragWinTop + ") size=" + appliedW + "x" + appliedH); } catch { }
+        }
+        Point cur = Cursor.Position;
+        int dx = cur.X - dragFrom.X, dy = cur.Y - dragFrom.Y;
+        // 拖动只挪窗口，不重画：每动一下就重画会闪，而且很吃 CPU。
+        // 内容（含虚线框）已经在位图里，跟着窗口一起走就行。
+        // 多屏：边界按整个桌面算，可以拖到别的显示器上
+        var vs = Style.VirtualBounds();
+        int vl = vs.Left - Style.OffXFor(LaneKey), vt = vs.Top - Style.OffYFor(LaneKey);
+        int nx = dragWinLeft + dx, ny = dragWinTop + dy;
+        if (nx < vl + 60 - appliedW) nx = vl + 60 - appliedW;
+        if (nx > vl + vs.Width - 60) nx = vl + vs.Width - 60;
+        if (ny < vt) ny = vt;
+        if (ny > vt + vs.Height - 40) ny = vt + vs.Height - 40;
+
+        // 参考线吸附：屏幕左右/上下中线。只靠近不吸，得在线上停满 1 秒才吸，
+        // 不然拖的时候每次路过中心都被“粘”一下，反而没法微调。
+        try
+        {
+            var scrD = Screen.FromPoint(cur);
+            int midXg = scrD.Bounds.Left + scrD.Bounds.Width / 2;
+            int midYg = scrD.Bounds.Top + scrD.Bounds.Height / 2;
+            int offX = Style.OffXFor(LaneKey), offY = Style.OffYFor(LaneKey);
+            // 对齐要看「字」的中心，不是窗口框的中心：这条车道左右留白不一定一样，
+            // 按窗口中心吸到屏幕中线，字就会偏出去一截（看着像被挤到左边）。
+            int z0 = Style.ZoomOf(LaneKey);
+            int pl0 = (int)Math.Round(destPadL * z0 / 100.0), pr0 = (int)Math.Round(destPadR * z0 / 100.0);
+            int pt0 = (int)Math.Round(destPadT * z0 / 100.0), pb0 = (int)Math.Round(destPadB * z0 / 100.0);
+            int cw0 = Math.Max(1, appliedW - pl0 - pr0), ch0 = Math.Max(1, appliedH - pt0 - pb0);
+            int cenX = nx + offX + pl0 + cw0 / 2, cenY = ny + offY + pt0 + ch0 / 2;
+            const int SNAP_PX = 18;
+            long tNow = Worker.NowUs();
+            bool nv0 = Math.Abs(cenX - midXg) <= SNAP_PX;
+            bool nh0 = Math.Abs(cenY - midYg) <= SNAP_PX;
+            if (nv0)
+            {
+                if (!guideNearV) { guideNearV = true; guideNearVFrom = tNow; }
+                else if (!guideSnapV && tNow - guideNearVFrom >= 1000000L) guideSnapV = true;
+            }
+            else { guideNearV = false; guideSnapV = false; }
+            if (nh0)
+            {
+                if (!guideNearH) { guideNearH = true; guideNearHFrom = tNow; }
+                else if (!guideSnapH && tNow - guideNearHFrom >= 1000000L) guideSnapH = true;
+            }
+            else { guideNearH = false; guideSnapH = false; }
+            if (guideSnapV) nx = midXg - offX - pl0 - cw0 / 2;
+            if (guideSnapH) ny = midYg - offY - pt0 - ch0 / 2;
+            if (GuideForm.Cur != null) GuideForm.Cur.UpdateLines(midXg, midYg, guideNearV, guideNearH, guideSnapV, guideSnapH);
+        }
+        catch { }
+
+        if (nx == appliedLeft && ny == appliedTop) return;
+        appliedLeft = nx; appliedTop = ny;
+        // 边拖边把锚点写成当前位置：警用副条每次重绘都按锚点定位，
+        // 只靠窗口挪位不写锚点，中途任何一个刷新都会把它拽回旧位置，看着就是来回抽。
+        // 锚点存的是「字」的中心，留白不计在内，和 LayoutDestFor 的算法对齐
+        try
+        {
+            int z1 = Style.ZoomOf(LaneKey);
+            int pl1 = (int)Math.Round(destPadL * z1 / 100.0), pr1 = (int)Math.Round(destPadR * z1 / 100.0);
+            int pt1 = (int)Math.Round(destPadT * z1 / 100.0), pb1 = (int)Math.Round(destPadB * z1 / 100.0);
+            int cw1 = Math.Max(1, appliedW - pl1 - pr1), ch1 = Math.Max(1, appliedH - pt1 - pb1);
+            WritePos(nx, ny, pl1, pt1, cw1, ch1);
+        }
+        catch { }
+        try
+        {
+            // 只挪位置，不动 Z 序：每帧都带 HWND_TOPMOST 会把窗口重新插一遍顶层，
+            // 4K 下一拖一片窗口重排，手就发黏。窗口本身已经是 TopMost，不需要再提一次。
+            Win32.SetWindowPos(Handle, IntPtr.Zero, nx + Style.OffXFor(LaneKey), ny + Style.OffYFor(LaneKey), 0, 0,
+                Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE | Win32.SWP_NOZORDER);
+        }
+        catch { }
+    }
+
+    System.Windows.Forms.Timer dragTimer;
+
     void AttachLayoutMouse()
     {
         MouseDown += (s, e) =>
@@ -2052,32 +2578,43 @@ class Hud : Form
             dragWinTop = appliedTop;
             dragMove = e.Button == MouseButtons.Left;
             dragSize = e.Button == MouseButtons.Right;
+            guideNearV = guideNearH = guideSnapV = guideSnapH = false;
+            dragLoggedOnce = false;
+            dragLastUs = 0;
+            if (dragMove)
+            {
+                try
+                {
+                    var sc0 = Screen.FromPoint(Cursor.Position);
+                    GuideForm.ShowAt(sc0.Bounds.Left + sc0.Bounds.Width / 2, sc0.Bounds.Top + sc0.Bounds.Height / 2);
+                }
+                catch { }
+                // 鼠标停住不动就没有 MouseMove，1 秒判定得靠这个 60ms 的定时器
+                if (dragTimer == null)
+                {
+                    dragTimer = new System.Windows.Forms.Timer();
+                    dragTimer.Interval = 60;
+                    dragTimer.Tick += (ts, te) =>
+                    {
+                        try { if (LayoutEdit && dragMove) DragApply(); } catch { }
+                    };
+                }
+                try { dragTimer.Start(); } catch { }
+            }
         };
         MouseMove += (s, e) =>
         {
             if (!LayoutEdit || (!dragMove && !dragSize)) return;
+            // 高回报率鼠标一秒能报上千次，每次挪窗口会把消息泵灌满：手一抖就一卡一卡，
+            // 歌词那边的定时器也排不上队。一帧最多挪一次（~120Hz），剩下的交给 60ms 的 dragTimer 兜底。
+            long nowMv = Worker.NowUs();
+            if (nowMv - dragLastUs < 8000) return;
+            dragLastUs = nowMv;
             Point cur = Cursor.Position;
             int dx = cur.X - dragFrom.X, dy = cur.Y - dragFrom.Y;
             if (dragMove)
             {
-                // 拖动只挪窗口，不重画：每动一下就重画会闪，而且很吃 CPU。
-                // 内容（含虚线框）已经在位图里，跟着窗口一起走就行。
-                // 多屏：边界按整个桌面算，可以拖到别的显示器上
-                var vs = Style.VirtualBounds();
-                int vl = vs.Left - Style.OffXFor(LaneKey), vt = vs.Top - Style.OffYFor(LaneKey);
-                int nx = dragWinLeft + dx, ny = dragWinTop + dy;
-                if (nx < vl + 60 - appliedW) nx = vl + 60 - appliedW;
-                if (nx > vl + vs.Width - 60) nx = vl + vs.Width - 60;
-                if (ny < vt) ny = vt;
-                if (ny > vt + vs.Height - 40) ny = vt + vs.Height - 40;
-                if (nx == appliedLeft && ny == appliedTop) return;
-                appliedLeft = nx; appliedTop = ny;
-                try
-                {
-                    Win32.SetWindowPos(Handle, Win32.HWND_TOPMOST, nx + Style.OffXFor(LaneKey), ny + Style.OffYFor(LaneKey), 0, 0,
-                        Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-                }
-                catch { }
+                DragApply();
             }
             else
             {
@@ -2092,19 +2629,30 @@ class Hud : Form
         MouseUp += (s, e) =>
         {
             if (!dragMove && !dragSize) return;
+            // 节流可能把最后半个像素吃掉，松手时按当前鼠标位置补一帧，别停在早 8ms 的地方
+            if (dragMove) { try { DragApply(); } catch { } }
+            // 先记下「这一下之前」的位置，Ctrl+Z 就回到这里
+            PushUndo(dragWinLeft, dragWinTop, appliedW);
             if (dragMove)
             {
                 // 松手才记位置 + 重画一次（把虚线框画到最终位置，顺便校正尺寸）
-                Style.SetFree(LaneKey, appliedLeft + appliedW / 2, appliedTop + appliedH / 2);
-                Style.SetEdge(LaneKey, appliedLeft, appliedTop, appliedW);
+                int zz = Style.ZoomOf(LaneKey);
+                int pzL = (int)Math.Round(destPadL * zz / 100.0), pzR = (int)Math.Round(destPadR * zz / 100.0);
+                int pzT = (int)Math.Round(destPadT * zz / 100.0), pzB = (int)Math.Round(destPadB * zz / 100.0);
+                int czW = Math.Max(1, appliedW - pzL - pzR), czH = Math.Max(1, appliedH - pzT - pzB);
+                WritePos(appliedLeft, appliedTop, pzL, pzT, czW, czH);
                 // 拖到别的显示器松手：把坐标换到那块屏的坐标系并钉住，不然窗口会画到桌面外
                 try { Style.RebaseLane(LaneKey, Screen.FromPoint(Cursor.Position)); } catch { }
                 // 拖到别的屏松手了：按那块屏的分辨率重算字号，再重绘一帧，
                 // 不然要等下一个触发点（新字幕/改设置）才会变过来，中间一直用旧比例
                 try { ApplyStyle(); } catch { }
+                dragMove = false;      // 先放开拖动锁，Render 才会按刚写下的锚点定位
                 try { Render(); } catch { }
             }
             dragMove = dragSize = false;
+            guideNearV = guideNearH = guideSnapV = guideSnapH = false;
+            try { if (dragTimer != null) dragTimer.Stop(); } catch { }
+            GuideForm.HideGuide();
             Point? a = Style.FreeOf(LaneKey);
             Log("layout " + LaneKey + " free=" + (a.HasValue ? (a.Value.X + "," + a.Value.Y) : "default") + " zoom=" + Style.ZoomOf(LaneKey));
             if (LayoutSaved != null) { try { LayoutSaved(); } catch { } }
@@ -2119,8 +2667,20 @@ class Hud : Form
         DoubleClick += (s, e) =>
         {
             if (!LayoutEdit) return;
+            // 双击只做一件事：在「贴左 / 贴右」之间来回切。
+            // 不再顺手把位置恢复成默认——只换水平那边，垂直位置原样保留，
+            // 手动调过的高度不会被抹掉。卡片类没有左右概念，双击什么也不干。
+            bool isSub = (LaneKey == "main" || LaneKey == "lane_police" || LaneKey.StartsWith("lane_npc"));
+            if (!isSub) return;
+            bool npc = LaneKey.StartsWith("lane_npc");
+            string cur = npc ? Style.NpcSide : Style.SubSide;
+            string nv = (cur == "left") ? "right" : "left";
+            if (npc) Style.NpcSide = nv; else Style.SubSide = nv;
+            int keepTop = appliedTop;
             Style.ClearLayout(LaneKey);
-            Log("layout " + LaneKey + " reset");
+            Log("layout " + LaneKey + " toggle side=" + nv + " keepTop=" + keepTop);
+            try { ApplyStyle(); } catch { }          // 按新的一边重排（水平过去，垂直先回默认）
+            try { WritePos(appliedLeft, keepTop, 0, 0, appliedW, appliedH); } catch { }   // 再把垂直拽回原处
             try { Render(); } catch { }
             if (LayoutSaved != null) { try { LayoutSaved(); } catch { } }
         };
@@ -2161,6 +2721,7 @@ class Hud : Form
                     try { ph.KeepStatusAlive(); } catch { }
                     Log("[预览] 警用卡片用真实快照（卡宽=" + ph.lastCardW + " 行=" + ph.lastCardRows + " chip=" + ph.lastCardChips + "）");
                 }
+                else if (ph.DemoStatusOn) { try { ph.RefreshDemoStatus(); } catch { } Log("[预览] 警用卡片保持当前填充步数"); }
                 else { try { ph.EnterDemoStatus(); } catch { } Log("[预览] 警用卡片用假样例卡（没有真实快照）"); }
             }
             else { try { ph.ClearDemoStatus(); } catch { } }
@@ -2225,8 +2786,11 @@ class Hud : Form
         { m.PreviewForce = false; try { m.ShowCaption("", "", 0); } catch { } }
         if ((want & 1) == 0)
         {
-            var nl = Lane("npc");
-            if (nl != null) { try { nl.PreviewForce = false; nl.ShowCaption("", "", 0); } catch { } }
+            foreach (var kk in new string[] { "npc", "npc2", "npc3" })
+            {
+                var nl = Lane(kk);
+                if (nl != null) { try { nl.PreviewForce = false; nl.ShowCaption("", "", 0); } catch { } }
+            }
         }
         if ((want & 2) == 0 && PoliceHud != null)
         { PoliceHud.PreviewForce = false; try { PoliceHud.ClearDemoStatus(); } catch { } try { PoliceHud.ReleaseStatusAlive(); } catch { } try { PoliceHud.ShowCaption("", "", 0); } catch { } }
@@ -2275,6 +2839,37 @@ class Hud : Form
 
     // 调歌词时屏上给一条样例歌：把 demo 曲喂给歌词面板，拖字号/宽度/高低时它自己重排
     public static bool MusicPreviewOn;
+    static System.Windows.Forms.Timer MusicDemoTimer;
+    static int MusicDemoStep;
+
+    // 预览里的歌得自己往前走，不然滚动动画永远看不到：每 2.6 秒推下一句
+    public static void StartMusicDemo()
+    {
+        StopMusicDemo();
+        if (MusicHud.Current == null) return;
+        MusicDemoStep = 0;
+        var t = new System.Windows.Forms.Timer();
+        t.Interval = 2600;
+        t.Tick += (s, e) =>
+        {
+            var mm = MusicHud.Current;
+            if (mm == null) return;
+            MusicDemoStep = (MusicDemoStep + 1) % 5;
+            try { mm.SetMusic(Program.DemoMusic(MusicDemoStep), true); mm.ApplyStyle(); } catch { }
+        };
+        MusicDemoTimer = t;
+        t.Start();
+    }
+
+    public static void StopMusicDemo()
+    {
+        if (MusicDemoTimer != null)
+        {
+            try { MusicDemoTimer.Stop(); MusicDemoTimer.Dispose(); } catch { }
+            MusicDemoTimer = null;
+        }
+    }
+
     public static void PreviewMusic(bool on)
     {
         var m = MusicHud.Current;
@@ -2282,16 +2877,22 @@ class Hud : Form
         if (m == null) return;
         try
         {
-            if (on && Style.MusicOn)
+            if (on)
             {
+                // 布局/演示就是「把所有东西摆出来」，歌词总开关关着也得给样例，
+                // 否则进 Shift+F5 这块面板根本不出现，位置没法调；退出时再按开关收回去
                 m.PanelVisible = true;
                 m.SetMusic(Program.DemoMusic(1), true);   // 演示快照
                 m.ApplyStyle();
+                StartMusicDemo();                          // 让它自己往下滚，才看得出换句动画
             }
             else
             {
-                // 退出布局：有真歌就把真歌还回去，别把整块歌词清空
-                if (m.realMusic != null) { m.PanelVisible = Style.MusicOn; m.SetMusic(m.realMusic); }
+                StopMusicDemo();
+                // 退出布局：有真歌就把真歌还回去，别把整块歌词清空。
+                // 歌词不跟游戏走——手里有歌就显示，没歌就收着，不看整体 HUD 是亮是暗。
+                bool want = Style.MusicOn && m.realMusic != null && !Hud.UserHidden;
+                if (m.realMusic != null) { m.PanelVisible = want; m.SetMusic(m.realMusic); }
                 else m.SetMusic(null);
             }
         }
@@ -2345,7 +2946,7 @@ class Hud : Form
             bool r6 = Win32.RegisterHotKey(Handle, HOTKEY_ID + 5, Win32.MOD_SHIFT | Win32.MOD_NOREPEAT, 0x75 /*F6 全部字幕演示*/);
             bool r7 = Win32.RegisterHotKey(Handle, HOTKEY_ID + 6, Win32.MOD_SHIFT | Win32.MOD_NOREPEAT, 0x74 /*F5 布局模式*/);
             bool r8 = RegisterNpcLock();
-            Log("hotkey reg F8=" + r2 + " F9=" + r3 + " F10=" + r4 + " F11=" + r5 + " F6=" + r6 + " F5=" + r7 + " 锁定键(" + Style.NpcLockKey + ")=" + r8);
+            Log("hotkey reg F8=" + r2 + " F9=" + r3 + " F10=" + r4 + " F11=" + r5 + " F6=" + r6 + " F5=" + r7 + " 聚焦钩子=" + r8);
             CreateTray();
         }
         AttachLayoutMouse();
@@ -2517,6 +3118,7 @@ class Hud : Form
     // 这条车道该显示吗（多线总开关 + 各自的分支开关）
     public static bool LaneWanted(string kind)
     {
+        if (kind == "cap") return true;            // 卡片下字幕拆出来那条：开关归 PoliceCapOn 自己管
         if (!Style.MultiLane) return false;
         if (kind.StartsWith("npc")) return true;   // npc / npc2：路人的两条叠字
         if (kind.StartsWith("police")) return false;   // 警用车道已移除
@@ -2571,7 +3173,7 @@ class Hud : Form
                 if (!l.IsShownNow) l.SetVisible(true);   // 看逻辑开关，不看窗口 Visible（窗口一直挂着）
                 // 过期但还没清字（警用有 750ms 宽限）：保持原位重画，
                 // 绝不能把 StackOff 归零再画——那会把它挪到最上面，压住最新那句
-                l.ApplyStyle();
+                // 只跑 Tick：内容没变时不必每 100ms 把整块 4K 位图重建一遍
                 l.Tick();
             }
             catch { }
@@ -2714,31 +3316,400 @@ class Hud : Form
         return vk != 0;
     }
 
-    // 按当前配置重新注册锁定键（改键后立刻生效，不用重启）
-    public bool RegisterNpcLock()
+    static IntPtr mouseHook = IntPtr.Zero;
+    static Win32.LowLevelMouseProc mouseProc;
+    static int lockMouseBtn = 0;      // 1 = Mouse4（XBUTTON1）, 2 = Mouse5（XBUTTON2）
+    // 聚焦键两组：[0] 步行 [1] 车上。1 右键 2 中键 3 Mouse4 4 Mouse5 0 = 用键盘
+    static int[] focusMouseBtn = new int[] { 1, 1 };
+    static uint[] focusVk = new uint[] { 0, 0 };
+    static uint[] focusMods = new uint[] { 0, 0 };
+    static int focusDownSrc;          // 当前是哪个键在按着（1 步行 / 2 车上），0 = 没按
+    static IntPtr keyHook = IntPtr.Zero;
+    static Win32.LowLevelKeyboardProc keyProc;
+    static Hud lockTarget;            // 钩子是静态的，得知道回调谁
+    static int rDownTick;             // 右键按下时刻，0 表示已松开
+    static System.Windows.Forms.Timer holdTimer;           // 长按计时：按住够久才进聚焦
+    static bool focusByHold;          // 这次聚焦是长按带起来的，松手时要一起收掉
+
+    // ---------- 方位（左右 / 前后） ----------
+    // 采集回调里每个包都算了 8 个声道的 RMS，这里换成两个比值存成时间序列。
+    // pan：-1 全左 … 0 正中 … +1 全右；front：1 全在前 … 0 全在后
+    const int PanN = 256;             // 256 × 20ms ≈ 5 秒
+    static readonly object panLk = new object();
+    static readonly long[] panT = new long[PanN];
+    static readonly float[] panP = new float[PanN];
+    static readonly float[] panF = new float[PanN];
+    static int panI;
+    static long panLastMs;
+
+    public static void PushPan(float pan, float front)
     {
-        try { Win32.UnregisterHotKey(Handle, HOTKEY_ID + 7); } catch { }
-        uint mods, vk;
-        if (!ParseHotkey(Style.NpcLockKey, out mods, out vk)) return false;
-        return Win32.RegisterHotKey(Handle, HOTKEY_ID + 7, mods | Win32.MOD_NOREPEAT, vk);
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (nowMs - panLastMs < 20) return;     // 每个音频包一次足够，别每帧写
+        panLastMs = nowMs;
+        lock (panLk)
+        {
+            panT[panI] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            panP[panI] = pan; panF[panI] = front;
+            panI = (panI + 1) % PanN;
+        }
     }
 
-    // 锁定 / 解锁：锁的时候记下当前这句的说话人，之后只放行他
-    public void ToggleNpcLock()
+    // 最近 ms 毫秒内的方位均值；没数据返回 false
+    static bool PanAvg(int ms, out float pan, out float front)
     {
-        if (npcLockKey.Length > 0)
+        pan = 0f; front = 0f;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        float sp = 0f, sf = 0f; int n = 0;
+        lock (panLk)
         {
-            Log("npc lock off (was " + npcLockKey + ")");
-            npcLockKey = "";
+            for (int i = 0; i < PanN; i++)
+            {
+                long ts = panT[i];
+                if (ts == 0 || now - ts > ms) continue;
+                sp += panP[i]; sf += panF[i]; n++;
+            }
+        }
+        if (n == 0) return false;
+        pan = sp / n; front = sf / n;
+        return true;
+    }
+
+    // —— 音乐来源画像（照上游 2.2.5.2 的立体声不平衡过滤）——
+    // imb：最近窗口里左右声道的电平差，取绝对值（dB）。
+    // 玩家车内电台是平衡的立体声直通，左右差很小；街上、别人车里的音乐是 3D 定位
+    // 音源，会明显偏一边。上游的判据就是「差超过 8 dB 判成不是玩家车内电台」。
+    // dir：直达声道份额，只写日志，不参与判定。
+    static readonly long[] envT = new long[PanN];
+    static readonly float[] envImb = new float[PanN];
+    static readonly float[] envDir = new float[PanN];
+    static int envI;
+    static long envLastMs;
+
+    public static void PushMusicEnv(float imb, float direct)
+    {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (nowMs - envLastMs < 20) return;
+        envLastMs = nowMs;
+        lock (panLk)
+        {
+            envT[envI] = nowMs; envImb[envI] = imb; envDir[envI] = direct;
+            envI = (envI + 1) % PanN;
+        }
+    }
+
+    public static bool MusicEnvAvg(int ms, out float imb, out float direct)
+    {
+        imb = 0f; direct = 0f;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        float si = 0f, sd = 0f; int n = 0;
+        lock (panLk)
+        {
+            for (int i = 0; i < PanN; i++)
+            {
+                long ts = envT[i];
+                if (ts == 0 || now - ts > ms) continue;
+                si += envImb[i]; sd += envDir[i]; n++;
+            }
+        }
+        if (n == 0) return false;
+        imb = si / n; direct = sd / n;
+        return true;
+    }
+
+    // 超过 8 dB 立刻压掉；要翻回来得攒够 3 次（约 1.2 秒）新鲜的平衡证据。
+    // 这和上游一样：抑制对当前这首持续，一两个包回到平衡不足以放开。
+    const float MusicImbDb = 8f;
+    static bool musicOwnBlocked;
+    static int musicOwnGood;
+    static long musicOwnTickMs;
+
+    public static void MusicOwnReset() { musicOwnBlocked = false; musicOwnGood = 0; musicOwnTickMs = 0; }
+
+    public static bool MusicOwnedNow()
+    {
+        float imb, direct;
+        if (!MusicEnvAvg(500, out imb, out direct)) return !musicOwnBlocked;   // 没数据就保持现状
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (imb > MusicImbDb)
+        {
+            musicOwnBlocked = true;
+            musicOwnGood = 0;
+            musicOwnTickMs = nowMs;
+            return false;
+        }
+        if (!musicOwnBlocked) return true;
+        if (musicOwnTickMs != 0 && nowMs - musicOwnTickMs < 400) return false;
+        musicOwnTickMs = nowMs;
+        musicOwnGood++;
+        if (musicOwnGood >= 3) { musicOwnBlocked = false; musicOwnGood = 0; return true; }
+        return false;
+    }
+
+    static bool focusOn;
+    static float focusPan, focusFront;
+    static long focusUs;
+    static long focusDrop;
+
+    // 右键短按：开 / 关聚焦
+    public void ToggleFocus()
+    {
+        if (focusOn)
+        {
+            focusOn = false;
+            Log("focus off");
             return;
         }
-        if (voiceKey.Length > 0)
+        float p, f;
+        if (!PanAvg(500, out p, out f)) { Log("focus: 最近没有采集数据"); return; }
+        focusPan = p; focusFront = f; focusOn = true; focusUs = Worker.NowUs(); focusDrop = 0;
+        Log("focus on pan=" + p.ToString("0.00") + " front=" + f.ToString("0.00"));
+    }
+
+    // 右键按住：320ms 后如果还没松，就进聚焦（跟游戏的长按动作对齐）
+    static void HoldBegin()
+    {
+        if (holdTimer == null)
         {
-            npcLockKey = voiceKey;
-            npcLockUs = Worker.NowUs();
-            Log("npc lock on v=" + voiceKey + " t=" + line1);
+            holdTimer = new System.Windows.Forms.Timer { Interval = 320 };
+            holdTimer.Tick += (s, e) =>
+            {
+                holdTimer.Stop();
+                if (rDownTick == 0) return;      // 已经松开，不当长按
+                var h = lockTarget ?? Hud.Current;
+                if (h != null && !focusOn) { h.ToggleFocus(); focusByHold = focusOn; }
+            };
         }
-        else Log("npc lock: 当前这句没有声音身份，锁不了（引擎没给 voice）");
+        holdTimer.Stop();
+        holdTimer.Start();
+    }
+
+    // 松开右键：退出长按聚焦
+    static void HoldEnd()
+    {
+        rDownTick = 0;
+        if (holdTimer != null) holdTimer.Stop();
+        if (focusOn && focusByHold)
+        {
+            var h = lockTarget ?? Hud.Current;
+            if (h != null) h.ToggleFocus();
+            focusByHold = false;
+        }
+    }
+
+    // 这句方位对不对得上聚焦目标
+    static bool FocusAllows()
+    {
+        float p, f;
+        if (!PanAvg(250, out p, out f)) return true;      // 没数据就不拦
+        // 基准是进入时目标所在的位置（观察模式里稳定在画面 55% 左右，略偏右）
+        // 窗口跟着它走，两侧容差一样宽，所以不会变成一边松一边紧
+        if (Math.Abs(p - focusPan) > 0.34f || f < 0.55f)
+        {
+            focusDrop++;
+            return false;
+        }
+        return true;
+    }
+
+    // 按当前配置装聚焦键的钩子：鼠标键走鼠标钩子，键盘键再加一个键盘钩子
+    bool InstallFocusHooks()
+    {
+        ParseFocusKey(Style.FocusKey, 0);
+        ParseFocusKey(string.IsNullOrEmpty(Style.FocusKeyCar) ? Style.FocusKey : Style.FocusKeyCar, 1);
+        focusDownSrc = 0;
+        UninstallKeyHook();
+        InstallMouseHook();                 // 不吞消息，常驻无害
+        if (focusVk[0] != 0 || focusVk[1] != 0) return InstallKeyHook();
+        return mouseHook != IntPtr.Zero;
+    }
+
+    // 只负责装方位聚焦键的钩子（锁定说话人整套已移除）
+    public bool RegisterNpcLock()
+    {
+        try { Win32.UnregisterHotKey(Handle, HOTKEY_ID + 7); } catch { }   // 清掉旧版本可能还占着的键
+        lockTarget = this;
+        return InstallFocusHooks();
+    }
+
+    bool InstallMouseHook()
+    {
+        if (mouseHook != IntPtr.Zero) return true;
+        mouseProc = MouseHookProc;      // 存静态字段，别让委托被回收
+        mouseHook = Win32.SetWindowsHookEx(Win32.WH_MOUSE_LL, mouseProc, Win32.GetModuleHandle(null), 0);
+        int err = Marshal.GetLastWin32Error();
+        Log("npc lock mouse hook=" + (mouseHook != IntPtr.Zero) + " btn=" + lockMouseBtn + " err=" + err);
+        try
+        {
+            System.IO.File.AppendAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "npc-lock.log"),
+                DateTime.Now.ToString("HH:mm:ss.fff") + " hook=" + (mouseHook != IntPtr.Zero) + " btn=" + lockMouseBtn + " err=" + err + "\r\n");
+        }
+        catch { }
+        return mouseHook != IntPtr.Zero;
+    }
+
+    static void ParseFocusKey(string s, int idx)
+    {
+        focusMouseBtn[idx] = 1; focusVk[idx] = 0; focusMods[idx] = 0;      // 空值回默认右键
+        if (string.IsNullOrEmpty(s)) return;
+        string k = s.Trim();
+        if (k.Equals("RButton", StringComparison.OrdinalIgnoreCase) || k.Equals("Mouse2", StringComparison.OrdinalIgnoreCase)) { focusMouseBtn[idx] = 1; return; }
+        if (k.Equals("MButton", StringComparison.OrdinalIgnoreCase) || k.Equals("Mouse3", StringComparison.OrdinalIgnoreCase)) { focusMouseBtn[idx] = 2; return; }
+        if (k.Equals("Mouse4", StringComparison.OrdinalIgnoreCase) || k.Equals("XButton1", StringComparison.OrdinalIgnoreCase)) { focusMouseBtn[idx] = 3; return; }
+        if (k.Equals("Mouse5", StringComparison.OrdinalIgnoreCase) || k.Equals("XButton2", StringComparison.OrdinalIgnoreCase)) { focusMouseBtn[idx] = 4; return; }
+        uint mods, vk;
+        if (ParseHotkey(k, out mods, out vk) && vk != 0) { focusMouseBtn[idx] = 0; focusVk[idx] = vk; focusMods[idx] = mods; return; }
+        focusMouseBtn[idx] = 1;
+    }
+
+    bool InstallKeyHook()
+    {
+        if (keyHook != IntPtr.Zero) return true;
+        keyProc = KeyboardHookProc;
+        keyHook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, keyProc, Win32.GetModuleHandle(null), 0);
+        Log("focus keyboard hook=" + (keyHook != IntPtr.Zero) + " vk=" + focusVk[0] + "/" + focusVk[1]);
+        return keyHook != IntPtr.Zero;
+    }
+
+    void UninstallKeyHook()
+    {
+        if (keyHook == IntPtr.Zero) return;
+        try { Win32.UnhookWindowsHookEx(keyHook); } catch { }
+        keyHook = IntPtr.Zero;
+        keyProc = null;
+    }
+
+    static bool ModsDown(int idx)
+    {
+        uint m = focusMods[idx];
+        if ((m & Win32.MOD_SHIFT) != 0 && (Win32.GetAsyncKeyState(0x10) & 0x8000) == 0) return false;
+        if ((m & Win32.MOD_CONTROL) != 0 && (Win32.GetAsyncKeyState(0x11) & 0x8000) == 0) return false;
+        if ((m & Win32.MOD_ALT) != 0 && (Win32.GetAsyncKeyState(0x12) & 0x8000) == 0) return false;
+        return true;
+    }
+
+    static void FocusDown(int src)
+    {
+        if (focusDownSrc != 0) return;            // 已经有一个键按着，别重进
+        focusDownSrc = src;
+        rDownTick = Environment.TickCount == 0 ? 1 : Environment.TickCount;
+        var h2 = lockTarget ?? Hud.Current;
+        if (h2 != null) { try { h2.BeginInvoke((Action)HoldBegin); } catch { } }
+    }
+
+    static void FocusUp(int src)
+    {
+        if (focusDownSrc != src) return;          // 另一个键的抬起，不算
+        focusDownSrc = 0;
+        var h2 = lockTarget ?? Hud.Current;
+        if (h2 != null) { try { h2.BeginInvoke((Action)HoldEnd); } catch { } }
+    }
+
+    static IntPtr KeyboardHookProc(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        try
+        {
+            if (nCode >= 0)
+            {
+                var kb = (Win32.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Win32.KBDLLHOOKSTRUCT));
+                int kmsg = (int)wParam;
+                for (int i = 0; i < 2; i++)
+                {
+                    if (focusVk[i] == 0 || kb.vkCode != focusVk[i]) continue;
+                    if ((kmsg == Win32.WM_KEYDOWN || kmsg == Win32.WM_SYSKEYDOWN) && ModsDown(i)) FocusDown(i + 1);
+                    else if (kmsg == Win32.WM_KEYUP || kmsg == Win32.WM_SYSKEYUP) FocusUp(i + 1);
+                }
+            }
+        }
+        catch { }
+        return Win32.CallNextHookEx(keyHook, nCode, wParam, lParam);
+    }
+
+    void UninstallMouseHook()
+    {
+        if (mouseHook == IntPtr.Zero) return;
+        try { Win32.UnhookWindowsHookEx(mouseHook); } catch { }
+        mouseHook = IntPtr.Zero;
+        mouseProc = null;
+    }
+
+    static IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        try
+        {
+            int msg = nCode >= 0 ? (int)wParam : 0;
+            for (int i = 0; i < 2; i++)
+            {
+                int src = i + 1;
+                int mb = focusMouseBtn[i];
+                if (mb == 1)
+                {
+                    if (msg == Win32.WM_RBUTTONDOWN) FocusDown(src);
+                    else if (msg == Win32.WM_RBUTTONUP) FocusUp(src);
+                }
+                else if (mb == 2)
+                {
+                    if (msg == Win32.WM_MBUTTONDOWN) FocusDown(src);
+                    else if (msg == Win32.WM_MBUTTONUP) FocusUp(src);
+                }
+                else if ((mb == 3 || mb == 4) && (msg == Win32.WM_XBUTTONDOWN || msg == Win32.WM_XBUTTONUP))
+                {
+                    var mfx = (Win32.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Win32.MSLLHOOKSTRUCT));
+                    int fxBtn = (int)((mfx.mouseData >> 16) & 0xFFFF);
+                    if (fxBtn == mb - 2)
+                    {
+                        if (msg == Win32.WM_XBUTTONDOWN) FocusDown(src); else FocusUp(src);
+                    }
+                }
+            }
+            if (nCode >= 0 && lockMouseBtn != 0 && wParam == (IntPtr)Win32.WM_XBUTTONDOWN)
+            {
+                var md = (Win32.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Win32.MSLLHOOKSTRUCT));
+                int btn = (int)((md.mouseData >> 16) & 0xFFFF);
+                if (btn == lockMouseBtn)
+                {
+                    var h = lockTarget;
+                    if (h != null)
+                    {
+                        // 钩子线程不能做 UI 的事，扔回界面线程
+                        try { h.BeginInvoke((Action)h.ToggleNpcLock); } catch { }
+                    }
+                    return (IntPtr)1;       // 吞掉：这个侧键专供锁定，游戏收不到
+                }
+            }
+        }
+        catch { }
+        return Win32.CallNextHookEx(mouseHook, nCode, wParam, lParam);
+    }
+
+    // 锁定 / 解锁：锁的时候记下当前这句的说话人，之后放行他和他的对话搭子（最多两人）
+    public void ToggleNpcLock()
+    {
+        if (npcLockArmed)
+        {
+            npcLockArmed = false;
+            Log("npc lock armed off");
+            return;
+        }
+        if (npcLockGroup.Count > 0)
+        {
+            Log("npc lock off (" + string.Join(",", npcLockGroup.ToArray()) + ")");
+            npcLockGroup.Clear();
+            return;
+        }
+        string v = voiceKey;
+        if (v.Length == 0 && lastNpcVoice.Length > 0 && Worker.NowUs() - lastNpcVoiceUs < 6000000L) v = lastNpcVoice;
+        if (v.Length > 0)
+        {
+            npcLockGroup.Add(v);
+            npcLockUs = Worker.NowUs();
+            Log("npc lock on v=" + v + (v == voiceKey ? "" : "(最近一句)") + " t=" + line1);
+        }
+        else
+        {
+            npcLockArmed = true;
+            Log("npc lock armed: 等下一句带身份的路人");
+        }
     }
 
     protected override void WndProc(ref Message m)
@@ -2781,9 +3752,9 @@ class Hud : Form
             {
                 ToggleLayout();
             }
-            else if (id == HOTKEY_ID + 7)
+            else if (id == HOTKEY_ID + UNDO_HOTKEY_OFF)
             {
-                ToggleNpcLock();
+                UndoLayout();
             }
         }
         base.WndProc(ref m);
@@ -2801,6 +3772,7 @@ class Hud : Form
 
     public void ShowCaption(string source, string translation, long until, string speakerTag, string voiceId)
     {
+        if (LayoutEdit && !LayoutFeeding && PreviewForce) return;  // 布局里的样例要一直挂着：真字幕一顶，样例没了、真句一两秒又过期，框就凭空消失
         if (!DemoPush && DemoUntilUs > Worker.NowUs()) return;   // 演示期间吞掉真实字幕，避免演示内容被顶得一闪一闪
         if (!DemoPush) ForceOnForCaption();   // 真字幕优先：被留在隐藏状态的这条自己点亮，不用人去开关
         string zh = translation ?? "";
@@ -2811,17 +3783,35 @@ class Hud : Form
         else { line1 = zh.Length > 0 ? zh : en; line2 = ""; }
         speaker = speakerTag ?? "";
         voiceKey = voiceId ?? "";
-        // 锁定了某个说话人：只放行他的路人字幕，别人直接吞掉；他 15 秒不出声就自动解锁
-        if (npcLockKey.Length > 0)
+        if (IsNpcSpeaker(speaker) && voiceKey.Length > 0) { lastNpcVoice = voiceKey; lastNpcVoiceUs = Worker.NowUs(); }
+        // 方位聚焦：只留方向对得上的那一路（电台/警情不受影响）
+        if (focusOn && IsNpcSpeaker(speaker))
         {
-            if (Worker.NowUs() - npcLockUs > 15000000L)
+            if (!FocusAllows())
             {
-                Log("npc lock timeout v=" + npcLockKey);
-                npcLockKey = "";
+                if (focusDrop == 1 || focusDrop % 20 == 0) Log("focus drop pan/front 不匹配，已丢 " + focusDrop + " 句");
+                return;
+            }
+        }
+        // 锁定了某组对话：这组人（锁定者 + 最多一个搭子）的路人字幕放行，其余吞掉；15 秒无人说话自动解锁
+        if (npcLockGroup.Count > 0)
+        {
+            if (Style.NpcGain < 3 && Worker.NowUs() - npcLockUs > 15000000L)
+            {
+                Log("npc lock timeout (" + string.Join(",", npcLockGroup.ToArray()) + ")");
+                npcLockGroup.Clear();
             }
             else if (IsNpcSpeaker(speaker))
             {
-                if (voiceKey != npcLockKey) return;
+                if (!npcLockGroup.Contains(voiceKey))
+                {
+                    // 一搭一档：第二个说话人必须紧接在锁定者后面开口才补进来，
+                    // 隔了 6 秒以上的基本是旁边另一对人，补进来就串了
+                    if (voiceKey.Length == 0 || npcLockGroup.Count >= 2) return;
+                    if (Worker.NowUs() - npcLockUs > 6000000L) return;
+                    npcLockGroup.Add(voiceKey);
+                    Log("npc lock +v=" + voiceKey + " t=" + line1);
+                }
                 npcLockUs = Worker.NowUs();
             }
         }
@@ -2862,7 +3852,7 @@ class Hud : Form
             && old1.IndexOf(line1, StringComparison.Ordinal) >= 0 && Worker.NowUs() - lastChangeUs < 3000000) return;
         // 同一条字幕会被反复下发（每次识别窗口都要重发一遍）：只续期，不重绘、不重置滚动
         bool same = old1 == line1 && old2 == line2 && (line1.Length > 0 || line2.Length > 0);
-        if (same) return;
+        if (same) { SyncCapLane(); return; }   // 同句续期：卡片不重画，但独立那条的到期时间要跟着续
         if (IsNpcSpeaker(speaker)) PickNpcTag(line1);
         if (speaker.Length > 0)
         {
@@ -2882,6 +3872,7 @@ class Hud : Form
             Log("[字幕" + (IsPolice ? "·警情条" : "·主条") + "] 「" + line1 + "」/「" + line2 + "」 停留至 " + (until > 0 ? ((until - Worker.NowUs()) / 1000).ToString() + "ms" : "不限")
                 + (voiceKey.Length > 0 ? " v=" + voiceKey.Substring(0, Math.Min(6, voiceKey.Length)) : ""));
         RaiseTopMost();
+        SyncCapLane();
         Render();
     }
 
@@ -2935,6 +3926,82 @@ class Hud : Form
                 Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
         }
         catch { }
+    }
+    // 分离模式下，把卡片下字幕的字同步给独立那条（lane_cap）。
+    // 卡片这边只管卡片，字幕条自己画、自己摆位置；关掉「与卡片分离」时把它收回去。
+    public void SyncCapLane()
+    {
+        if (!IsPolice || PoliceMode != 1) return;
+        var old = PoliceCapHud;
+        if (!Style.PoliceCapSplit)
+        {
+            if (old != null) { old.PreviewForce = false; try { old.ShowCaption("", "", 0); } catch { } }
+            return;
+        }
+        var cl = old;
+        if (cl == null)
+        {
+            try { cl = EnsureLane("cap", Style.SubSize, Style.SubPos); PoliceCapHud = cl; }
+            catch { return; }
+            if (cl == null) return;
+            Log("[cardcap] 建出独立那条 lane_cap");
+        }
+        bool want = Style.PoliceOn && Style.PoliceCapOn && (line1.Length > 0 || line2.Length > 0);
+        cl.PreviewForce = PreviewForce;
+        if (want)
+        {
+            cl.SetVisible(true);
+            // ShowCaption 的参数顺序是（英文, 中文）：主条这边 line1 中文、line2 英文
+            cl.ShowCaption(line2, line1, untilUs, speaker);
+        }
+        else cl.ShowCaption("", "", 0);
+    }
+    // 探针：字幕已经过了 valid_until 却还挂在屏上时记一笔。
+    // 分两种情形：一行都没有说明 Tick 没跑到；一直打说明有人不停续期（引擎重复下发）。
+    public static void DiagStuck()
+    {
+        long now = Worker.NowUs();
+        foreach (var x in AllHuds())
+        {
+            if (x == null) continue;
+            if (x.PreviewForce) continue;
+            if (x.untilUs <= 0) continue;
+            if (now < x.untilUs + 4000000L) continue;
+            if (x.line1.Length == 0 && x.line2.Length == 0) continue;
+            if (now - x.lastStuckLogUs < 5000000L) continue;
+            x.lastStuckLogUs = now;
+            try
+            {
+                Log("[卡住] lane=" + x.LaneKey + " 过期 " + ((now - x.untilUs) / 1000) + "ms 仍在屏 文本「" + x.line1
+                    + "」 vis=" + x.visibleOn + " demoLeft=" + ((DemoUntilUs - now) / 1000) + "ms");
+            }
+            catch { }
+        }
+    }
+
+    // 兜底：某条过期很久还挂在屏上（车道时序错位、预览/演示收尾漏清等），主循环直接强清。
+    // 清掉之后车道才算空，后面的新句才能进来，不会"一句卡住、后面的全不来"
+    public static void SweepStale()
+    {
+        long now = Worker.NowUs();
+        foreach (var x in AllHuds())
+        {
+            if (x == null || x.PreviewForce || x.Blank) continue;
+            if (x.untilUs <= 0 || now < x.untilUs + 1500000L) continue;
+            try
+            {
+                string was = x.line1.Length > 0 ? x.line1 : x.line2;
+                x.lastHiddenText = x.line1;
+                x.lastHiddenUs = now;
+                x.line1 = x.line2 = "";
+                x.graceUntilUs = 0;
+                x.tickerOff = 0f;
+                x.Render();
+                Log("[兜底] lane=" + x.LaneKey + " 过期 " + ((now - x.untilUs) / 1000) + "ms 强清 文本「"
+                    + (was.Length > 24 ? was.Substring(0, 24) : was) + "」");
+            }
+            catch { }
+        }
     }
     public void SetVisible(bool v)
     {
@@ -3021,6 +4088,22 @@ class Hud : Form
         }
     }
 
+    // 设置窗打开时把字幕层从「置顶」降下来：它是 TopMost 悬浮窗，设置窗再怎么顶也压不住它，
+    // 只能临时取消置顶；关掉设置再恢复并重新顶上。
+    public static void SetCaptionsOnTop(bool on)
+    {
+        var list = new List<Hud>();
+        if (PoliceHud != null) list.Add(PoliceHud);
+        if (PoliceExtraHud != null) list.Add(PoliceExtraHud);
+        foreach (var x in Lanes) if (x != null) list.Add(x);
+        foreach (var x in ExtraLanes) if (x != null) list.Add(x);
+        if (Current != null) list.Add(Current);
+        foreach (var x in list)
+        {
+            try { x.TopMost = on; if (on) x.RaiseTopMost(); } catch { }
+        }
+    }
+
     // ---------- 警情独立字幕条 ----------
     // 参照原生 ui/PoliceChannelOverlay.qml 的 PoliceCaptionPlate：
     // 深灰半透明卡片(rgba 0.055,0.60, 圆角2) + 左侧 3px 频道色轨 + 说话人徽标 + 两行(中文 DemiBold 16 / 英文 14 #C4C4C4)，
@@ -3078,6 +4161,8 @@ class Hud : Form
 
     void RenderPlate()
     {
+        // 分离模式下先把字同步给独立那条：卡片每次重画都顺手续一次，免得它的到期时间跟卡片对不上
+        if (Style.PoliceCapSplit) { try { SyncCapLane(); } catch { } }
         var scr = Style.ScrBoundsFor(LaneKey);
         float unit = scr.Width / 1920f;
         // 卡片下方那条字幕自己的缩放：改卡片大小不再连带改变它
@@ -3265,7 +4350,7 @@ class Hud : Form
                 int gapU = (int)Math.Round(8 * unit);
                 // 字幕板那一格永远占位：句子说完、板子变透明的那一下整体高度不变，
                 // 状态卡就不会被顶得上下跳（用户看到的"警情卡上下小幅闪烁"）
-                bool bandCap = hasCap || (Style.PoliceCapOn && (cardBmp != null || majBmp != null));
+                bool bandCap = !Style.PoliceCapSplit && (hasCap || (Style.PoliceCapOn && (cardBmp != null || majBmp != null)));
                 int fw = Math.Max(Math.Max(bandCap ? wi : 0, cardBmp == null ? 0 : cardBmp.Width), majBmp == null ? 0 : majBmp.Width);
                 // 竖排顺序：状态卡 → 重大事件条 → 字幕板
                 int fh = cardH + majH + (bandCap ? bandHi : 0)
@@ -3283,6 +4368,13 @@ class Hud : Form
                 // 定位一律按「内容」算：先按没有留白的内容求一次基准位置，
                 // 再把留白从窗口左上扣掉，卡片在屏幕上的位置就和没挪偏移时一模一样
                 int contentW = fw - padL - padR, contentH = fh - padT - padB;
+                // 卡片宽定死了：整块内容框至少这么宽。卡片、重大事件条、下方字幕条都在这个框里
+                // 按「卡片对齐」摆，这样贴左时右边缘、贴右时左边缘都不再随字数伸缩。
+                if (Style.PoliceCardW > 0)
+                {
+                    int fixW = (int)Math.Round(Style.PoliceCardW * unit);
+                    if (fixW > contentW) { fw += fixW - contentW; contentW = fixW; }
+                }
                 float sidePad = 32 * unit;
                 int dxPol = (int)Math.Round(scr.Width * Style.PoliceShiftX / 100f);
                 int zp = Style.ZoomOf(LaneKey);
@@ -3308,7 +4400,9 @@ class Hud : Form
                 else
                 {
                     int sideS = (int)Math.Round(sidePad * zp / 100.0);
-                    cx = (Style.PolicePos == "right" ? scr.Width - cwS - sideS : sideS) + (int)Math.Round(dxPol * zp / 100.0);
+                    cx = (Style.PolicePos == "right" ? scr.Width - cwS - sideS
+                        : Style.PolicePos == "center" ? (scr.Width - cwS) / 2
+                        : sideS) + (int)Math.Round(dxPol * zp / 100.0);
                     cy = ShiftedTop((int)Math.Round(scr.Height * 0.76f) - chS, chS, scr.Height, Style.PoliceShiftY);
                 }
                 if (cx < 0) cx = 0;
@@ -3344,20 +4438,27 @@ class Hud : Form
                 using (var fg = Graphics.FromImage(finalBmp))
                 {
                     fg.Clear(Color.Transparent);
+                    // 框比内容宽时，三块各自按「卡片对齐」靠边：左 / 中 / 右
+                    int axCard = cardBmp == null ? 0 : (Style.PoliceCardAlign == "right" ? contentW - cardBmp.Width
+                               : (Style.PoliceCardAlign == "center" ? Math.Max(0, (contentW - cardBmp.Width) / 2) : 0));
+                    int axMaj = majBmp == null ? 0 : (Style.PoliceCardAlign == "right" ? contentW - majBmp.Width
+                               : (Style.PoliceCardAlign == "center" ? Math.Max(0, (contentW - majBmp.Width) / 2) : 0));
+                    int axCap = Style.PoliceCardAlign == "right" ? contentW - bmp.Width
+                               : (Style.PoliceCardAlign == "center" ? Math.Max(0, (contentW - bmp.Width) / 2) : 0);
                     int yy = padT;
-                    if (cardBmp != null) { fg.DrawImage(cardBmp, padL, padT); yy = padT + cardH; }
+                    if (cardBmp != null) { fg.DrawImage(cardBmp, padL + axCard, padT); yy = padT + cardH; }
                     if (majBmp != null)
                     {
                         if (cardBmp != null) yy += gapU;
-                        fg.DrawImage(majBmp, padL, yy);
+                        fg.DrawImage(majBmp, padL + axMaj, yy);
                         yy += majH;
                     }
-                    if (hasCap)
+                    if (hasCap && !Style.PoliceCapSplit)
                     {
                         if (cardBmp != null || majBmp != null) yy += gapU;
                         // 这条窄条可以单独挪位置、单独淡：偏移落在画布内，透明度只作用于它自己
                         float aCap = Math.Max(0, Math.Min(100, Style.PoliceCapAlpha)) / 100f;
-                        if (aCap >= 0.999f) fg.DrawImage(bmp, padL + capOx, yy + capOy);
+                        if (aCap >= 0.999f) fg.DrawImage(bmp, padL + axCap + capOx, yy + capOy);
                         else
                         {
                             using (var ia = new ImageAttributes())
@@ -3365,7 +4466,7 @@ class Hud : Form
                                 var cm = new ColorMatrix();
                                 cm.Matrix33 = aCap;
                                 ia.SetColorMatrix(cm);
-                                var dst = new Rectangle(padL + capOx, yy + capOy, bmp.Width, bmp.Height);
+                                var dst = new Rectangle(padL + axCap + capOx, yy + capOy, bmp.Width, bmp.Height);
                                 fg.DrawImage(bmp, dst, 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
                             }
                         }
@@ -3478,6 +4579,11 @@ class Hud : Form
             else if (l.Contains("paramedic") || l.Contains("medic") || l.Contains("ems")) s = "急救";
             else if (l.Contains("fire")) s = "消防";
             else if (l.Contains("tow")) s = "拖车";
+            // 2.2.5.2 新增的零英里塔台/基地语音，speaker 直接就是 military / air_unit，
+            // 不转的话屏上是 "military：" 这种英文前缀
+            else if (l.Contains("military")) s = "军方";
+            else if (l.Contains("tower") || l.Contains("airbase")) s = "塔台";
+            else if (l.Contains("air_unit") || l.Contains("air unit")) s = "空中单位";
             else
             {
                 // 没认出来的：只取斜杠前那一段，再兜个长度上限
@@ -3514,9 +4620,16 @@ class Hud : Form
     string npcLetter = "";
     int npcSlot = -1;
     static int npcTagTurn = -1;
-    // 锁定的说话人（voice 别名）；非空时只放行他一个人的路人字幕
-    string npcLockKey = "";
-    long npcLockUs = 0;
+    // 锁定的对话组（voice 别名，最多两人：引擎里一段对话只有 A/B 两个角色）
+    static List<string> npcLockGroup = new List<string>();
+    static long npcLockUs = 0;
+    // 最近一条带声音身份的路人字幕。引擎不是每句都给 voice，按下热键时「当前这句」常常是空的，
+    // 实测就是这样锁不上；留一份 10 秒内见过的 voice 做兜底
+    static string lastNpcVoice = "";
+    static long lastNpcVoiceUs = 0;
+    // 按下热键时手上没有可锁的身份（引擎没匹配到库里那句，voice 就是空的），
+    // 进这个状态等下一句带身份的路人开口，自动锁上
+    static bool npcLockArmed;
     static readonly Color[] NpcTagPalette = new Color[] {
         Color.FromArgb(247, 230, 165),   // 暖黄（原来的路人色）
         Color.FromArgb(168, 226, 255),   // 天蓝
@@ -3645,6 +4758,203 @@ class Hud : Form
 // ---------- 警用「普通字幕条」：可选的第三条字幕条 ----------
     // 只画一条跟普通字幕同观感的文字（无牌匾、无色轨），和牌匾/状态卡、主字幕
     // 同时存在、互不遮挡：有牌匾时自动让到牌匾上方，没有就落在 76% 屏高那条带。
+    // 卡片下那条字幕「与卡片分离」后自己占一条窗口（lane_cap）：
+    // 样式跟卡片里那条一模一样（深灰底 + 频道色轨 + 调度徽标 + 中英两行），
+    // 位置/缩放/透明度全归它自己，卡片多大、贴哪边、动不动都不再牵动它。
+    void RenderCapLane()
+    {
+        var scr = Style.ScrBoundsFor(LaneKey);
+        float unit = scr.Width / 1920f;
+        float pu = unit * (Math.Max(30, Math.Min(300, Style.PoliceCapScale)) / 100f);
+        string primary = (line1 ?? "").Trim();
+        string source = Style.HideEn ? "" : (line2 ?? "").Trim();
+        bool hasText = primary.Length > 0 || source.Length > 0;
+        bool showPlate = visibleOn && hasText && Style.PoliceCapOn;
+        if (!showPlate)
+        {
+            tickerOverflow = tickerOverflowSrc = 0f;
+            if (Width != 1 || Height != 1) { Width = 1; Height = 1; }
+            if (!surfaceBlank) { surfaceBlank = true; BlankSurface(); }
+            return;
+        }
+        string label = TagName(speaker);
+        if (label.Length == 0) label = "警用电台";
+        Color ink = PoliceInk(label);
+
+        int pxCap = Math.Max(10, (int)Math.Round(16 * pu));
+        float enWant = Style.EnPxFor(Style.EnPolicePlate, pxCap, 0.68f);
+        int pxSrc = (Style.EnPolicePlate > 0 || Style.MusicEnScroll)
+            ? Math.Max(9, (int)Math.Round(enWant))
+            : Math.Max(9, (int)Math.Round(EnFitPx(source, enWant,
+                Math.Max(200f, (500 - 40 - 130) * pu), Math.Max(9f, pxCap * 0.44f))));
+        int pxMeta = Math.Max(9, (int)Math.Round(11 * pu));
+        float pad = 12 * pu, padV = 8 * pu, gapLine = 2 * pu, radius = 2 * pu, badgeGap = 9 * pu;
+        float iconW = 12 * pu;
+
+        using (var gm = Graphics.FromHwnd(IntPtr.Zero))
+        using (var fCap = new Font("Microsoft YaHei UI", pxCap, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var fSrc = EnFace(pxSrc))
+        using (var fMeta = new Font("Microsoft YaHei UI", pxMeta, FontStyle.Bold, GraphicsUnit.Pixel))
+        {
+            var tgn = StringFormat.GenericTypographic;
+            float labelW = gm.MeasureString(label, fMeta, PointF.Empty, tgn).Width;
+            float badgeW = Math.Max(58 * pu * (pxCap / (16f * pu)), iconW + 6 * pu + labelW) + 8 * pu;
+            float badgeH = Math.Max(18 * pu, fMeta.GetHeight(gm) + 4 * pu);
+            float capW = primary.Length > 0 ? gm.MeasureString(primary, fCap, PointF.Empty, tgn).Width : 0f;
+            float srcW = source.Length > 0 ? gm.MeasureString(source, fSrc, PointF.Empty, tgn).Width : 0f;
+            float capH = fCap.GetHeight(gm), srcH = fSrc.GetHeight(gm);
+            float bodyW = Math.Max(capW, srcW);
+            float minW = 180 * pu, maxW = 500 * pu;
+            float w = Math.Min(maxW, Math.Max(minW, pad * 2 + badgeW + badgeGap + bodyW));
+            float h = Math.Max(32 * pu, padV * 2 + capH + (source.Length > 0 ? gapLine + srcH : 0f));
+            int wi = (int)Math.Ceiling(w) + 1, hi = (int)Math.Ceiling(h) + 1;
+            float textX = pad + badgeW + badgeGap;
+            float avail = Math.Max(20f, wi - 1 - pad - textX + 2);
+            tickerOverflow = Math.Max(0f, capW - avail);
+            tickerOverflowSrc = Math.Max(0f, srcW - avail);
+
+            using (var bmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                    using (var bg = new SolidBrush(Color.FromArgb(153, 14, 14, 14)))
+                    using (var path = RoundRect(new RectangleF(0, 0, wi - 1, hi - 1), radius))
+                        g.FillPath(bg, path);
+                    using (var rail = new SolidBrush(Color.FromArgb(184, ink)))
+                        g.FillRectangle(rail, new RectangleF(0, radius, Math.Max(2f, 3 * pu), hi - 1 - radius * 2));
+                    var br = new RectangleF(pad, (hi - 1 - badgeH) / 2f, badgeW, badgeH);
+                    using (var bb = new SolidBrush(Color.FromArgb(26, ink)))
+                    using (var bpen = new Pen(Color.FromArgb(90, ink), Math.Max(1f, pu)))
+                    using (var badgePath = RoundRect(br, Math.Max(1f, 2 * pu)))
+                    {
+                        g.FillPath(bb, badgePath);
+                        g.DrawPath(bpen, badgePath);
+                    }
+                    var sfC = (StringFormat)StringFormat.GenericTypographic.Clone();
+                    sfC.Alignment = StringAlignment.Center; sfC.LineAlignment = StringAlignment.Center; sfC.FormatFlags |= StringFormatFlags.NoWrap;
+                    using (var sb = new SolidBrush(ink))
+                        g.DrawString(label, fMeta, sb, new RectangleF(br.X + 14 * pu, br.Y, br.Width - 16 * pu, br.Height), sfC);
+                    using (var ip = new Pen(Color.FromArgb(210, ink), Math.Max(1f, 1.3f * pu)))
+                    {
+                        float ix = br.X + 6 * pu, iy = br.Y + (badgeH - iconW) / 2f;
+                        float r = iconW * 0.40f;
+                        g.DrawArc(ip, ix, iy + r * 0.15f, r * 2f, r * 1.6f, 180, 180);
+                        g.DrawRectangle(ip, ix - r * 0.08f, iy + r * 0.95f, r * 0.42f, r * 0.95f);
+                        g.DrawRectangle(ip, ix + r * 1.66f, iy + r * 0.95f, r * 0.42f, r * 0.95f);
+                        g.DrawLine(ip, ix + r * 1.87f, iy + r * 1.9f, ix + r * 1.2f, iy + r * 2.25f);
+                    }
+
+                    var sfL = (StringFormat)StringFormat.GenericTypographic.Clone();
+                    sfL.Alignment = StringAlignment.Near; sfL.LineAlignment = StringAlignment.Near; sfL.FormatFlags |= StringFormatFlags.NoWrap;
+                    float ty = padV;
+                    float boxCap = capH * 2.2f, boxSrc = srcH * 2.2f;
+                    var capRect = new RectangleF(textX, ty, avail, boxCap);
+                    float offC = Math.Min(tickerOff, tickerOverflow);
+                    float enY = ty + capH + gapLine - srcH * 0.14f;
+                    float offS = Math.Min(tickerOff, tickerOverflowSrc);
+                    float pRing2 = Math.Max(0f, Style.OutPoliceCap);
+                    float pRingEn = Math.Max(0f, Style.EnRing(Style.EnOutPlate, Style.OutPoliceCap));
+                    if (pRing2 > 0f)
+                    {
+                        int rn2 = pRing2 < 1.5f ? 8 : (pRing2 < 3f ? 12 : 20);
+                        using (var sh2 = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
+                        {
+                            var st0 = g.Save();
+                            g.SetClip(new RectangleF(capRect.X, 0, capRect.Width, hi));
+                            for (int ri = 0; ri < rn2; ri++)
+                            {
+                                double ra = Math.PI * 2 * ri / rn2;
+                                float ox = (float)(Math.Cos(ra) * pRing2);
+                                float oy = (float)(Math.Sin(ra) * pRing2);
+                                g.DrawString(primary, fCap, sh2, new RectangleF(textX - offC + ox, ty + oy, Math.Max(avail, capW) + 6, boxCap), sfL);
+                            }
+                            g.Restore(st0);
+                        }
+                    }
+                    if (source.Length > 0 && pRingEn > 0f)
+                    {
+                        int rnS = pRingEn < 1.5f ? 8 : (pRingEn < 3f ? 12 : 20);
+                        using (var shS = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
+                        {
+                            var stS = g.Save();
+                            g.SetClip(new RectangleF(textX, 0, avail, hi));
+                            for (int ri = 0; ri < rnS; ri++)
+                            {
+                                double ra = Math.PI * 2 * ri / rnS;
+                                float ox = (float)(Math.Cos(ra) * pRingEn);
+                                float oy = (float)(Math.Sin(ra) * pRingEn);
+                                g.DrawString(source, fSrc, shS, new RectangleF(textX - offS + ox, enY + oy, Math.Max(avail, srcW) + 6, boxSrc), sfL);
+                            }
+                            g.Restore(stS);
+                        }
+                    }
+                    using (var tb = new SolidBrush(Color.FromArgb(255, 255, 255)))
+                    {
+                        var st = g.Save();
+                        g.SetClip(capRect);
+                        g.DrawString(primary, fCap, tb, new RectangleF(textX - offC, ty, Math.Max(avail, capW) + 6, boxCap), sfL);
+                        g.Restore(st);
+                    }
+                    if (source.Length > 0)
+                    {
+                        using (var sb2 = new SolidBrush(Color.FromArgb(255 * Style.EnA(Style.EnAlphaPlate) / 100,
+                            Style.EnCol(Style.EnColorPlate, Color.White))))
+                        {
+                            var st2 = g.Save();
+                            g.SetClip(new RectangleF(textX, enY, avail, boxSrc));
+                            g.DrawString(source, fSrc, sb2, new RectangleF(textX - offS, enY, Math.Max(avail, srcW) + 6, boxSrc), sfL);
+                            g.Restore(st2);
+                        }
+                    }
+                }
+                // 透明度只作用于这一条（预乘之前乘，否则边缘会发灰）
+                float aCap = Math.Max(0, Math.Min(100, Style.PoliceCapAlpha)) / 100f;
+                if (aCap < 0.999f)
+                {
+                    using (var ia = new ImageAttributes())
+                    using (var tmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
+                    {
+                        var cm = new ColorMatrix();
+                        cm.Matrix33 = aCap;
+                        ia.SetColorMatrix(cm);
+                        using (var g2 = Graphics.FromImage(tmp))
+                            g2.DrawImage(bmp, new Rectangle(0, 0, wi, hi), 0, 0, wi, hi, GraphicsUnit.Pixel, ia);
+                        using (var g3 = Graphics.FromImage(bmp))
+                        {
+                            g3.Clear(Color.Transparent);
+                            g3.DrawImageUnscaled(tmp, 0, 0);
+                        }
+                    }
+                }
+                Premultiply(bmp);
+                // 位置：拖过就以拖出来的锚点为中心；没拖过就落在卡片默认那一条带子下面
+                Point? anc = Style.FreeOf(LaneKey);
+                int wantL, wantT;
+                if (anc.HasValue)
+                {
+                    wantL = anc.Value.X - wi / 2;
+                    wantT = anc.Value.Y - hi / 2;
+                }
+                else
+                {
+                    int sideS = (int)Math.Round(32 * unit);
+                    wantL = Style.PolicePos == "right" ? scr.Width - wi - sideS
+                          : (Style.PolicePos == "center" ? (scr.Width - wi) / 2 : sideS);
+                    wantT = (int)Math.Round(scr.Height * 0.76f);
+                }
+                if (wantL < 0) wantL = 0;
+                if (wantL > scr.Width - wi) wantL = Math.Max(0, scr.Width - wi);
+                if (wantT < 0) wantT = 0;
+                if (wantT > scr.Height - hi) wantT = Math.Max(0, scr.Height - hi);
+                SizeToApplied(wi, hi, wantL, wantT);
+                Apply(bmp);
+            }
+        }
+    }
+
     void RenderExtraPolice()
     {
         var scr = Style.ScrBoundsFor(LaneKey);
@@ -3686,9 +4996,11 @@ class Hud : Form
             float w2b = w2;   // 英文行自己居中，不再跟着冒号缩进
             float h1 = f1.GetHeight(gm), h2 = f2.GetHeight(gm);
             float maxW = scr.Width * 0.82f;
-            // GDI+ 量出来的宽度比实际绘制的略窄，留 8% 余量，免得最后几个字被裁掉
-            float need = Math.Max(lineW, w2) * 1.08f + pad * 2;
-            wi = (int)Math.Ceiling(Math.Min(maxW, Math.Max(160 * unit, need))) + 1;
+            // 宽度基线是屏宽 82%，文字在框里按「左对齐 / 居中 / 右对齐」摆。
+            // 但框不能窄到把字切了：这一句实际量出来多宽就按多宽（上限 96% 屏宽），
+            // 短句还是固定框、位置不动，只有长到 82% 放不下时才往两边撑开。
+            float need = Math.Max(lineW, w2) * 1.06f + pad * 2;
+            wi = (int)Math.Ceiling(Math.Min(scr.Width * 0.96f, Math.Max(maxW, need))) + 1;
             hi = (int)Math.Ceiling(h1 + (source.Length > 0 ? gapLine + h2 : 0f) + pad * 2) + 1;
             inner = Math.Max(20f, wi - 1 - pad * 2);
             tickerOverflow = Math.Max(0f, lineW - inner);
@@ -3714,10 +5026,15 @@ class Hud : Form
                         float sy = pad + Math.Max(1f, 2 * unit);
                         float off = Math.Min(tickerOff, tickerOverflow);
                         float offSrc = Math.Min(tickerOff, tickerOverflowSrc);
-                        // 前缀 + 正文当成一整行来居中
-                        float bx = pad + Math.Max(0f, (inner - Math.Min(inner, lineW)) / 2f);
-                        // 英文行跟「整整一条中文（连前缀）」对齐居中，两行中心同一条竖线
-                        float bxSrc = bx + (lineW - w2) * 0.5f;
+                        // 前缀 + 正文当成一整行；对齐只看「左对齐 / 居中 / 右对齐」，框本身不动
+                        float lineBox = Math.Min(inner, lineW);
+                        float bx = Style.PoliceExtraSide == "left" ? pad
+                                 : (Style.PoliceExtraSide == "right" ? pad + inner - lineBox
+                                                                    : pad + Math.Max(0f, (inner - lineBox) / 2f));
+                        // 英文行：左/右跟着中文那一行贴同一边，居中就跟中文中心同一条竖线
+                        float bxSrc = Style.PoliceExtraSide == "left" ? pad
+                                    : (Style.PoliceExtraSide == "right" ? pad + inner - Math.Min(inner, w2)
+                                                                       : bx + (lineW - w2) * 0.5f);
                         if (bxSrc + w2 > pad + inner) bxSrc = pad + inner - w2;
                         if (bxSrc < pad) bxSrc = pad;
                         // 英文行的 y 只算一次，黑影和填充必须同值
@@ -3761,26 +5078,27 @@ class Hud : Form
                 }
                 Premultiply(bmp);
 
+                // 位置只由两件事决定：布局模式里拖出来的锚点（存的是这条的中心），
+                // 没拖过就默认落在屏幕上方居中。左对齐/居中/右对齐只动框里的字，整条一个字都不挪。
                 int dx = (int)Math.Round(scr.Width * Style.PoliceExtraShiftX / 100f);
-                int wantL = Style.PoliceExtraSide == "left" ? (int)Math.Round(32 * unit) + dx
-                          : (Style.PoliceExtraSide == "right" ? (int)Math.Round(scr.Width - wi - 32 * unit) + dx
-                                                             : (scr.Width - wi) / 2 + dx);
+                int dy = (int)Math.Round(scr.Height * Style.PoliceExtraShiftY / 100f);
+                Point? ancE = Style.FreeOf(LaneKey);
+                int wantL, wantT;
+                if (ancE.HasValue)
+                {
+                    wantL = ancE.Value.X - wi / 2 + dx;
+                    wantT = ancE.Value.Y - hi / 2 + dy;
+                }
+                else
+                {
+                    wantL = (scr.Width - wi) / 2 + dx;
+                    wantT = (int)Math.Round(scr.Height * 0.18f) - hi / 2 + dy;
+                    if (StackOff != 0) wantT += StackOff;
+                }
                 if (wantL < 0) wantL = 0;
                 if (wantL > scr.Width - wi) wantL = Math.Max(0, scr.Width - wi);
-                // 位置只由这条自己的「左右/上下」决定，卡片上下动不再牵着它走；
-                // 只有真的压到卡片上时才往上让一层（全部只算逻辑坐标，不碰窗口 Left/Top）
-                int wantT = ShiftedTop((int)Math.Round(scr.Height * 0.76f) - hi, hi, scr.Height, Style.PoliceExtraShiftY);
-                int gapP = Math.Max(2, (int)(2 * unit));   // 叠字之间的间距（原来 8*unit，太散）
-                var plate = PoliceHud;
-                if (plate != null && plate != this && plate.Visible && plate.Height > 8)
-                {
-                    bool overlapX = wantL < plate.Right && wantL + wi > plate.Left;
-                    if (overlapX && wantT + hi > plate.Top - gapP / 2 && wantT < plate.Bottom + gapP)
-                        wantT = plate.Top - gapP - hi;
-                }
                 if (wantT < 0) wantT = 0;
                 if (wantT > scr.Height - hi) wantT = Math.Max(0, scr.Height - hi);
-                if (StackOff != 0) { wantT += StackOff; if (wantT > scr.Height - hi) wantT = Math.Max(0, scr.Height - hi); }
                 SizeToApplied(wi, hi, wantL, wantT);
                 if (DumpNextPolice)
                 {
@@ -3997,24 +5315,70 @@ class Hud : Form
     long demoPrevChangeUs, demoPrevSeenUs;
     public bool DemoStatusOn;
 
+    // 演示卡的填充进度：0 = 只有头部（目视/搜索），每走一步多一行信息，5 = 塞满。
+    // 布局和演示里用定时器一步一步推，看着就是「警情一条条报过来，卡片慢慢长满」。
+    static int demoFill;
     static Dictionary<string, object> DemoStatus()
     {
         var st = new Dictionary<string, object>();
         var ws = new Dictionary<string, object>(); ws["state"] = "pursuit"; st["wantedStyle"] = ws;
         var vis = new Dictionary<string, object>(); vis["state"] = "visual"; vis["updatedAt"] = "demo"; st["visual"] = vis;
         var sea = new Dictionary<string, object>(); sea["state"] = "active"; st["search"] = sea;
-        var loc = new Dictionary<string, object>(); loc["place"] = "滨海大道 1200 号"; loc["direction"] = "向北"; st["location"] = loc;
-        var mob = new Dictionary<string, object>(); mob["description"] = "轿车"; mob["colorLabel"] = "黑色"; st["mobility"] = mob;
-        var sus = new Dictionary<string, object>(); sus["label"] = "2 名嫌犯"; st["suspects"] = sus;
-        var app = new Dictionary<string, object>(); app["description"] = "男性 · 中等身材"; st["appearance"] = app;
-        // 支援单位（原生卡底部那排 chip）：路障已设、直升机在场、特警在途。
-        // updatedAt 用递增计数，样例在预览里不会因为「20 秒没刷新」自己消失
-        demoDepTick++;
-        string tick = "demo" + demoDepTick;
-        var dep1 = new Dictionary<string, object>(); dep1["unit"] = "路障"; dep1["stage"] = "on_scene"; dep1["label"] = "公路路障已设置"; dep1["updatedAt"] = tick;
-        var dep2 = new Dictionary<string, object>(); dep2["unit"] = "空中单位"; dep2["stage"] = "on_scene"; dep2["updatedAt"] = tick;
-        var dep3 = new Dictionary<string, object>(); dep3["unit"] = "特警"; dep3["stage"] = "en_route"; dep3["updatedAt"] = tick;
-        st["deployments"] = new List<object> { dep1, dep2, dep3 };
+        if (demoFill >= 1)
+        {
+            var loc = new Dictionary<string, object>(); loc["place"] = "滨海大道 1200 号"; loc["direction"] = "向北"; st["location"] = loc;
+        }
+        if (demoFill >= 2)
+        {
+            var mob = new Dictionary<string, object>(); mob["description"] = "轿车"; mob["colorLabel"] = "黑色"; st["mobility"] = mob;
+        }
+        if (demoFill >= 3)
+        {
+            var sus = new Dictionary<string, object>(); sus["label"] = "2 名嫌犯"; st["suspects"] = sus;
+        }
+        if (demoFill >= 4)
+        {
+            var app = new Dictionary<string, object>(); app["description"] = "男性 · 中等身材"; st["appearance"] = app;
+        }
+        if (demoFill >= 5)
+        {
+            var p1 = new Dictionary<string, object>();
+            var pt = new Dictionary<string, object>();
+            var tp = new Dictionary<string, object>(); tp["colorLabel"] = "黑色"; tp["type"] = "连帽衫"; pt["top"] = tp;
+            var sd = new Dictionary<string, object>(); sd["colorLabel"] = "深色"; sd["type"] = "长裤"; pt["bottom"] = sd;
+            var hg = new Dictionary<string, object>(); hg["colorLabel"] = "灰色"; hg["type"] = "棒球帽"; pt["headgear"] = hg;
+            p1["parts"] = pt;
+            st["clothing"] = new List<object> { p1 };
+        }
+        if (demoFill >= 6)
+        {
+            var thr = new Dictionary<string, object>(); thr["label"] = "持械 · 极度危险"; st["threat"] = thr;
+        }
+        if (demoFill >= 7)
+        {
+            // 支援单位（原生卡底部那排 chip）：路障已设、直升机在场、特警在途、警犬在途。
+            // 四枚正好验证「三个一行、第 4 个换行」
+            demoDepTick++;
+            string tick = "demo" + demoDepTick;
+            var dep1 = new Dictionary<string, object>(); dep1["unit"] = "路障"; dep1["stage"] = "on_scene"; dep1["label"] = "公路路障已设置"; dep1["updatedAt"] = tick;
+            var dep2 = new Dictionary<string, object>(); dep2["unit"] = "空中单位"; dep2["stage"] = "on_scene"; dep2["updatedAt"] = tick;
+            var dep3 = new Dictionary<string, object>(); dep3["unit"] = "特警"; dep3["stage"] = "en_route"; dep3["updatedAt"] = tick;
+            var dep4 = new Dictionary<string, object>(); dep4["unit"] = "警犬"; dep4["stage"] = "en_route"; dep4["updatedAt"] = tick;
+            // 六枚是卡片的上限（两行各三枚）：再加水上支援和军方，专门用来看「塞满」长什么样
+            var dep5 = new Dictionary<string, object>(); dep5["unit"] = "水上支援"; dep5["stage"] = "on_scene"; dep5["updatedAt"] = tick;
+            var dep6 = new Dictionary<string, object>(); dep6["unit"] = "军方"; dep6["stage"] = "en_route"; dep6["updatedAt"] = tick;
+            st["deployments"] = new List<object> { dep1, dep2, dep3, dep4, dep5, dep6 };
+        }
+        // 演示里也要有「警情变更」那条红框：它是状态卡下面 6.5 秒自动退场的临时条，
+        // updatedAt 每 4 秒换一次，Seen() 重新计时，红框就不会在演示中途过期消失
+        if (demoFill >= 2)
+        {
+            var ev = new Dictionary<string, object>();
+            ev["label"] = "特警已到场 · 请求封锁周边";
+            ev["kind"] = "support";                                    // support = 红框那种
+            ev["updatedAt"] = "demo" + (Worker.NowUs() / 4000000).ToString(CultureInfo.InvariantCulture);
+            st["majorEvent"] = ev;
+        }
         return st;
     }
     static int demoDepTick;
@@ -4066,15 +5430,41 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             keepAliveOn = false;
             DemoStatusOn = true;
         }
+        demoFill = 0;                       // 每次进演示都从头长起：先只有头部，再一条条加上去
         policeStatus = DemoStatus();
         lastPoliceChangeUs = Worker.NowUs();
         statusSeenUs = Worker.NowUs();
+    }
+
+    // 演示里「重新贴一次样例」：保留已经填到第几步，只按当前步数重画。
+    // 以前每次都走 EnterDemoStatus，它会 demoFill = 0，于是改任何设置（比如点歌词对齐）
+    // 都让警情卡缩回只剩头部，看着像预览被清零。
+    public void RefreshDemoStatus()
+    {
+        if (!DemoStatusOn) return;
+        policeStatus = DemoStatus();
+        lastPoliceChangeUs = Worker.NowUs();
+        statusSeenUs = Worker.NowUs();
+        try { Render(); } catch { }
+    }
+
+    // 演示里推进一步：多一行信息。走满 7 步就不再动，卡片停在「塞满」的样子。
+    public void DemoFillStep()
+    {
+        if (!DemoStatusOn || demoFill >= 7) return;
+        demoFill++;
+        policeStatus = DemoStatus();
+        lastPoliceChangeUs = Worker.NowUs();
+        statusSeenUs = Worker.NowUs();
+        try { Render(); } catch { }
+        Log("[演示] 警情卡片填充 " + demoFill + "/7");
     }
 
     public void ClearDemoStatus()
     {
         if (!DemoStatusOn) return;
         DemoStatusOn = false;
+        demoFill = 0;
         policeStatus = demoPrevStatus;
         lastPoliceChangeUs = demoPrevChangeUs;
         statusSeenUs = demoPrevSeenUs;
@@ -4083,6 +5473,8 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
         demoPrevSeenUs = 0;
     }
     long standDownUs;       // 首次看到"全体撤退"的时刻；显示 8 秒后收卡
+    long heatUs;            // 首次进入区域警戒的时刻；留 8 秒给人看清就收卡
+    bool heatCardDone;      // 本轮区域警戒已经收过卡：heat 期间不再重弹，离开 heat 时连同档案一起清
     long statusSeenUs;      // 当前这份警情快照的到达时刻（本地时钟）
     // 上游 updatedAt 是引擎音频轴（秒），不是 Unix 时间，没法直接和本地时间比。
     // 所以用"本地第一次看到这个键的时刻"来算新鲜度，updatedAt 只当去重标识。
@@ -4220,6 +5612,12 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
     // 免得出现「写着已到场、颜色还是灰的在途」。
     // 这些单位只在无线电里被喊一句「正在赶去」，游戏根本不会补一条到场播报。
     // 让它们跟着快照走，就会永远霸占卡片（警力在途、水上单位在途那种）。
+    // 军方类单位：芯片标红、阶段文案、部署判定都用这一份，避免三处各写一遍
+    static bool IsMilUnit(string unit)
+    {
+        return unit.Contains("军方") || unit.Contains("军事") || unit == "坦克支援";
+    }
+
     static bool ChipTransitBrief(string unit)
     {
         if (unit.StartsWith("水上", StringComparison.Ordinal) || unit.StartsWith("海岸", StringComparison.Ordinal))
@@ -4243,6 +5641,8 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             if (phase == "pending") phase = "incoming";
             else if (phase == "incoming") phase = "on_scene";
         }
+        // 军方「派出增援」是已经出发，不是还在排队等命令，按部署中走
+        else if (phase == "pending" && IsMilUnit(unit) && SV(it, "stage") == "dispatched") phase = "deploying";
         return phase;
     }
 
@@ -4373,6 +5773,38 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
         return res;
     }
 
+    // 按「 · 」分段折行：衣着、外观这类用「 · 」拼起来的长值，
+    // 断行要落在间隔符号上，不能从「下装」两个字中间劈开
+    static List<string> WrapSeg(Graphics gm, string s, Font f, float maxW)
+    {
+        var res = new List<string>();
+        if (s == null) return res;
+        s = s.Trim();
+        if (s.Length == 0) return res;
+        if (s.IndexOf(" · ") < 0) return WrapLines(gm, s, f, maxW);
+        var segs = s.Split(new string[] { " · " }, StringSplitOptions.None);
+        string cur = "";
+        foreach (var sg in segs)
+        {
+            string cand = cur.Length == 0 ? sg : cur + " · " + sg;
+            if (cur.Length > 0 && gm.MeasureString(cand, f, PointF.Empty, StringFormat.GenericTypographic).Width > maxW)
+            {
+                res.Add(cur);
+                cur = sg;
+            }
+            else cur = cand;
+        }
+        if (cur.Length > 0) res.Add(cur);
+        // 单个分段自己就超宽：退回按字符折，至少别溢出卡边
+        var outp = new List<string>();
+        foreach (var line in res)
+        {
+            if (gm.MeasureString(line, f, PointF.Empty, StringFormat.GenericTypographic).Width <= maxW) outp.Add(line);
+            else outp.AddRange(WrapLines(gm, line, f, maxW));
+        }
+        return outp;
+    }
+
     // 卡片为什么收起来了：只记一次，方便事后对账
     void NoteCardOff(string why, Dictionary<string, object> d)
     {
@@ -4423,6 +5855,41 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
         string ws = SV(wantedStyle, "state").ToLowerInvariant();
         if (ws.IndexOf("heat") == 0)
             head = SV(wantedStyle, "traitsKnown").ToLowerInvariant() == "true" ? "区域警戒 · 特征已知" : "区域警戒 · 特征未知";
+        // 区域警戒：追捕已经结束，卡片只剩「还在被通缉」这一条。以前要等 90 秒
+        // 全静默才收，heat 期间电台零星一喊还不断续命，卡片能挂好几分钟。
+        // 现在进入 heat 先清掉上一轮的单位键，留 8 秒让人看清，就整张收掉；
+        // 下次有警情是新快照，卡片和 chip 都从空白重建。
+        if (ws.IndexOf("heat") == 0)
+        {
+            if (heatUs == 0) { heatUs = Worker.NowUs(); ClearDeploymentSeen(); }
+            if (Worker.NowUs() - heatUs > 8000000L)
+            {
+                if (!heatCardDone)
+                {
+                    heatCardDone = true;
+                    NoteCardOff("区域警戒 8 秒", d);
+                    // 收卡的同时把这一轮的档案清掉：卡片没了，数据也不留，
+                    // 下次再来的任何状态都是一张从零开始的新卡。
+                    // heatCardDone 已经挡住了 heat 期间的重弹，清空不会引起反复闪卡。
+                    policeStatus = null; policeSig = ""; statusSeenUs = 0;
+                    lastPoliceChangeUs = 0; lastPlateTalkUs = 0;
+                    seenAt.Clear(); lastCardNull = null;
+                }
+                return null;
+            }
+            // 8 秒到点收掉之后，heat 期间来了新的 heat 播报也不再重弹，免得收一张又弹一张
+            if (heatCardDone) return null;
+        }
+        else if (heatUs != 0)
+        {
+            // 离开区域警戒（又被打回追捕，或换了新案子）：这一轮的档案整份丢掉。
+            // 不清的话，下一轮会带着上一轮的威胁、外观、目视时间一起画出来，
+            // 卡片看着像旧的，chip 也会按旧历史判断新鲜度。
+            heatUs = 0; heatCardDone = false;
+            policeStatus = null; policeSig = ""; statusSeenUs = 0;
+            lastPoliceChangeUs = 0; lastPlateTalkUs = 0;
+            seenAt.Clear(); lastCardNull = null;
+        }
         string vs = SV(visual, "state").ToLowerInvariant();
         string vLabel = vs == "visual" ? "报告目视" : vs == "regained" ? "恢复目视" : vs == "lost" ? "失去目视"
                       : vs == "reported" ? "接到报案" : vs == "suspected" ? "疑似发现" : "";
@@ -4569,10 +6036,19 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
                     keep.Add(it);
                 }
                 keep.Sort((a, b) => SupportRank(SupportPhase(SV(a, "stage"))).CompareTo(SupportRank(SupportPhase(SV(b, "stage")))));
-                if (keep.Count > 4) keep = keep.GetRange(0, 4);
+                if (keep.Count > 6) keep = keep.GetRange(0, 6);
                 // 图标、文字、标红都读 DispPhase：写着「已到场」的就得是红的，
                 // 不能文字按一套、颜色按另一套
-                foreach (var it in keep) { deps.Add(new string[] { StageGlyphOf(it), StageLabel(it) }); depAlarm.Add(DispPhase(it) == "on_scene"); }
+                foreach (var it in keep)
+                {
+                    deps.Add(new string[] { StageGlyphOf(it), StageLabel(it) });
+                    // 军方在途也按警报色走：军事介入本身就是威胁升级，
+                    // 而且这批语音只有一句「正在赶来」，游戏不会补到场播报。
+                    string du3 = SV(it, "unit");
+                    bool mil = IsMilUnit(du3);
+                    string ph3 = DispPhase(it);
+                    depAlarm.Add(ph3 == "on_scene" || (mil && (ph3 == "incoming" || ph3 == "deploying")));
+                }
             }
         }
         if (rows.Count > 6) rows = rows.GetRange(0, 6);
@@ -4611,7 +6087,6 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             labelW = labelMax + gutter + 4 * unit * pScale;
 
             // chip 宽度先量出来：三枚 chip 能挤一行时把卡加宽到刚好放下（原生也是按内容撑宽）
-            float chipGap0 = 5 * unit * pScale;
             var chipWidths = new List<float>();
             foreach (var dp in deps)
             {
@@ -4619,10 +6094,14 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
                 float l0 = gm.MeasureString(dp[1], fMeta, PointF.Empty, StringFormat.GenericTypographic).Width;
                 chipWidths.Add(15 * unit * pScale + g0 + 5 * unit * pScale + l0);
             }
-            float chipRowW = 0;
-            foreach (float cw0 in chipWidths) chipRowW += cw0 + chipGap0;
-            if (chipWidths.Count > 0) chipRowW -= chipGap0;
-            float cardW = Math.Max(300 * unit * pScale, Math.Min(pad * 2 + chipRowW, 400 * unit * pScale));
+                        // 支援单位一行最多三枚（三个就换行）。卡宽按「最宽的那一行」撑到刚好放下三枚，
+            // 以前上限是 400，三枚一挤就被打回 2+1 两行，看着跟「满三个换行」的说法对不上。
+            // 卡片宽度固定，不跟着支援单位数量外扩：
+            // 以前 chip 一多就把卡撑宽（300→400→560），贴左时右边缘往外顶、贴右时左边缘往外顶，
+            // 看着像卡片自己在长。现在宽度只认设置里的定宽，没设就是 400 逻辑像素，
+            // chip 在这个宽度里排，一行三枚放不下就提前换行。
+            float cardW = 400 * unit * pScale;
+            if (Style.PoliceCardW > 0) cardW = Math.Max(200 * unit, Style.PoliceCardW * unit);
             float valW = cardW - pad * 2 - labelW - colGap;
             float headH = fHead.GetHeight(gm), bodyH = fBody.GetHeight(gm), metaH = fMeta.GetHeight(gm);
 
@@ -4630,14 +6109,17 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             float rowsH = 0;
             foreach (var r in rows)
             {
-                var ls = WrapLines(gm, r[1], fBody, valW);
+                // 衣着这类「 · 」拼起来的长值按间隔断行，别从词中间劈开
+                var ls = WrapSeg(gm, r[1], fBody, valW);
                 if (ls.Count == 0) ls.Add("");
                 wrapped.Add(ls);
                 rowsH += ls.Count * bodyH + (ls.Count - 1) * lineGap + rowGap;
             }
             float h = padV * 2 + headH + 10 * unit + 1 + 10 * unit + rowsH;
 
-            // 支援单位 chip 的换行布局
+            // 支援单位 chip 的换行布局：一行最多三枚，三枚排满第 4 枚才换行。
+            // 以前是「按宽度贪心 + 最后一行只剩一枚就均分」，三枚会被拆成 2+1，
+            // 跟「满三个就换行」的说法对不上，所以改成固定三枚一行。
             float chipH = Math.Max(18 * unit * pScale, metaH + 6 * unit * pScale);
             float chipGap = 5 * unit * pScale;
             float innerW = cardW - pad * 2;
@@ -4646,27 +6128,15 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             float chipCx = 0;
             for (int i = 0; i < deps.Count; i++)
             {
-                float gw0 = gm.MeasureString(deps[i][0], fMeta, PointF.Empty, StringFormat.GenericTypographic).Width;
-                float lw0 = gm.MeasureString(deps[i][1], fMeta, PointF.Empty, StringFormat.GenericTypographic).Width;
-                float cw0 = 15 * unit * pScale + gw0 + 5 * unit * pScale + lw0;
-                if (chipCur.Count > 0 && chipCx + cw0 > innerW) { chipRows.Add(chipCur); chipCur = new List<int>(); chipCx = 0; }
+                float cw0 = i < chipWidths.Count ? chipWidths[i] : 0f;
+                if (chipCur.Count > 0 && (chipCur.Count >= 3 || chipCx + cw0 > innerW))
+                {
+                    chipRows.Add(chipCur); chipCur = new List<int>(); chipCx = 0;
+                }
                 chipCur.Add(i);
                 chipCx += cw0 + chipGap;
             }
             if (chipCur.Count > 0) chipRows.Add(chipCur);
-            // 贪心排完若出现「最后一行只剩一枚」，把名额均分重排，别让卡片看着缺一块
-            if (chipRows.Count > 1)
-            {
-                int per = (deps.Count + chipRows.Count - 1) / chipRows.Count;
-                chipRows.Clear();
-                var rowTmp = new List<int>();
-                for (int i = 0; i < deps.Count; i++)
-                {
-                    rowTmp.Add(i);
-                    if (rowTmp.Count >= per) { chipRows.Add(rowTmp); rowTmp = new List<int>(); }
-                }
-                if (rowTmp.Count > 0) chipRows.Add(rowTmp);
-            }
             float chipsH = chipRows.Count > 0 ? chipGap + chipRows.Count * chipH + (chipRows.Count - 1) * chipGap : 0;
             h += chipsH;
             int wi = (int)Math.Ceiling(cardW) + 1, hi = (int)Math.Ceiling(h) + 1;
@@ -4789,7 +6259,7 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
     Bitmap BuildMajorEvent(float unit)
     {
         var d = policeStatus;
-        if (!Style.PoliceOn || !Style.PoliceStatusOn) return null;   // 跟状态卡同一个开关
+        if (!Style.PoliceOn || (!Style.PoliceStatusOn && !PreviewForce)) return null;   // 跟状态卡同一个开关；演示/布局里无视它
         if (d == null) return null;
         var ev = SubDict(d, "majorEvent");
         if (ev == null) return null;
@@ -4934,7 +6404,7 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
         if (IsPolice)
         {
             if (PoliceMode == 2) RenderExtraPolice();
-            else if (PoliceMode == 3) RenderLane();
+            else if (PoliceMode == 3) { if (LaneKind == "cap") RenderCapLane(); else RenderLane(); }
             else RenderPlate();
             return;
         }
@@ -5115,23 +6585,28 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
         var d = bmp.LockBits(rc, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
         try
         {
+            // 每列的不透明度先算好：原来每个像素都要除一次法和判一次 VeilProfile，几十万像素白烧一两毫秒
+            int cw = x1 - x0;
+            var colA = new float[cw];
+            for (int x = x0; x < x1; x++)
+            {
+                float u = mode == 2 ? (spanB - x) / span : (x - spanA) / span;
+                float a = VeilProfile(u);
+                if (cutRight && w - 1 - x < cut) a *= (w - 1 - x) / cut;
+                if (cutLeft && x < cut) a *= x / cut;
+                colA[x - x0] = a * 255f * alpha;
+            }
             for (int y = y0; y < y1; y++)
             {
-                float fy = 1f;
                 float top = (y - y0) / fp, bot = (y1 - 1 - y) / fp;
-                fy = Math.Min(1f, Math.Min(top, bot));
+                float fy = Math.Min(1f, Math.Min(top, bot));
                 if (fy <= 0f) continue;
                 byte* p = (byte*)d.Scan0 + y * d.Stride;
                 for (int x = x0; x < x1; x++)
                 {
                     int i = x * 4;
                     if (p[i + 3] >= 8) continue;
-                    float u = mode == 2 ? (spanB - x) / span : (x - spanA) / span;
-                    float a = VeilProfile(u) * fy;
-                    if (cutRight && w - 1 - x < cut) a *= (w - 1 - x) / cut;
-                    if (cutLeft && x < cut) a *= x / cut;
-                    a *= 255f;
-                    a *= alpha;
+                    float a = colA[x - x0] * fy;
                     if (a <= 0.5f) continue;
                     p[i] = 0; p[i + 1] = 0; p[i + 2] = 0;
                     p[i + 3] = (byte)a;
@@ -5281,6 +6756,35 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
         }
     }
 
+    public static unsafe void CompositeRange(byte* pf0, byte* po0, byte* pd0, int stride, int from, int to, int w, Color[] rowColor)
+    {
+        for (int y = from; y < to; y++)
+        {
+            byte* pf = pf0 + y * stride;
+            byte* po = po0 + y * stride;
+            byte* pd = pd0 + y * stride;
+            Color c = rowColor[y];
+            for (int x = 0; x < w; x++)
+            {
+                int i = x * 4;
+                int mf = pf[i + 2];
+                int mo = po[i + 2];
+                int a = mf > mo ? mf : mo;
+                if (a == 0) { pd[i] = pd[i + 1] = pd[i + 2] = pd[i + 3] = 0; continue; }
+                if (mf > 0)
+                {
+                    int aa = mf;
+                    if (mo > mf) aa = mf + (mo - mf) / 3;
+                    if (aa > 255) aa = 255;
+                    aa = aa * c.A / 255;
+                    if (aa <= 0) { pd[i] = pd[i + 1] = pd[i + 2] = pd[i + 3] = 0; continue; }
+                    pd[i] = (byte)(c.B * aa / 255); pd[i + 1] = (byte)(c.G * aa / 255); pd[i + 2] = (byte)(c.R * aa / 255);
+                    pd[i + 3] = (byte)aa;
+                }
+                else { pd[i] = 0x18; pd[i + 1] = 0x14; pd[i + 2] = 0x14; pd[i + 3] = (byte)a; }
+            }
+        }
+    }
     public static unsafe void CompositeRows(Bitmap maskFill, Bitmap maskOut, Bitmap dst,
                                             List<RectangleF> rects, List<Color> colors)
     {
@@ -5299,32 +6803,18 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
         var dd = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
         try
         {
-            for (int y = 0; y < h; y++)
+            int stride = df.Stride;
+            IntPtr p1 = df.Scan0, p2 = dout.Scan0, p3 = dd.Scan0;
+            int nchunk = Math.Min(Math.Max(1, Environment.ProcessorCount), 16);
+            int per = (h + nchunk - 1) / nchunk;
+            var tasks = new System.Threading.Tasks.Task[nchunk];
+            for (int ci = 0; ci < nchunk; ci++)
             {
-                byte* pf = (byte*)df.Scan0 + y * df.Stride;
-                byte* po = (byte*)dout.Scan0 + y * dout.Stride;
-                byte* pd = (byte*)dd.Scan0 + y * dd.Stride;
-                Color c = rowColor[y];
-                for (int x = 0; x < w; x++)
-                {
-                    int i = x * 4;
-                    int mf = pf[i + 2];
-                    int mo = po[i + 2];
-                    int a = mf > mo ? mf : mo;
-                    if (a == 0) { pd[i] = pd[i + 1] = pd[i + 2] = pd[i + 3] = 0; continue; }
-                    if (mf > 0)
-                    {
-                        int aa = mf;
-                        if (mo > mf) aa = mf + (mo - mf) / 3;
-                        if (aa > 255) aa = 255;
-                        aa = aa * c.A / 255;      // 行不透明度：歌词可以本句/上下句/歌名分开淡
-                        if (aa <= 0) { pd[i] = pd[i + 1] = pd[i + 2] = pd[i + 3] = 0; continue; }
-                        pd[i] = (byte)(c.B * aa / 255); pd[i + 1] = (byte)(c.G * aa / 255); pd[i + 2] = (byte)(c.R * aa / 255);
-                        pd[i + 3] = (byte)aa;
-                    }
-                    else { pd[i] = 0x18; pd[i + 1] = 0x14; pd[i + 2] = 0x14; pd[i + 3] = (byte)a; }
-                }
+                int a0 = ci * per, b0 = Math.Min(h, a0 + per);
+                if (a0 >= b0) { tasks[ci] = null; continue; }
+                tasks[ci] = System.Threading.Tasks.Task.Factory.StartNew(() => { unsafe { CompositeRange((byte*)p1, (byte*)p2, (byte*)p3, stride, a0, b0, w, rowColor); } });
             }
+            for (int ci = 0; ci < nchunk; ci++) if (tasks[ci] != null) tasks[ci].Wait();
         }
         finally
         {
@@ -5438,7 +6928,12 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
 
             var size = new Win32.SIZE(w, h);
             var src = new Win32.POINT(0, 0);
-            var pos = LayoutDest(lk, baseW, baseH, w, h);
+            // 布局里正拖着这条：位置必须停在手指放的地方。
+            // UpdateLayeredWindow 会顺带把窗口挪到 dst，以前这里一律按锚点算，
+            // 于是一有刷新就把窗口拽回旧锚点、下一帧再拖回来，看着就是来回闪。
+            Point pos = (LayoutEdit && dragMove)
+                ? new Point(appliedLeft, appliedTop)
+                : LayoutDest(lk, baseW, baseH, w, h);
             appliedLeft = pos.X; appliedTop = pos.Y; appliedW = w; appliedH = h;
             // 老配置只有中心锚 free_police：第一次画出来时把当前左上角记成边锚，
             // 之后再遇到长通报变宽，就按这个边钉住，不用用户重新拖一遍
@@ -5477,6 +6972,16 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             (int)Math.Round(destPadR * z / 100.0), (int)Math.Round(destPadB * z / 100.0));
     }
 
+    // 这条车道的横向对齐：路人两条跟"路人字幕"设置，主条/警用普通条跟"字幕"设置，
+    // 卡片类返回 auto（按贴哪半边屏自动钉）
+    public static string AlignOf(string lk)
+    {
+        if (lk == null) return "auto";
+        if (lk.StartsWith("lane_npc")) return Style.NpcSide;
+        if (lk == "main" || lk == "lane_police") return Style.SubSide;
+        return "auto";
+    }
+
     public static Point LayoutDestFor(string lk, int baseW, int baseH, int w, int h, int left, int top)
     {
         return LayoutDestFor(lk, baseW, baseH, w, h, left, top, 0, 0, 0, 0);
@@ -5484,21 +6989,49 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
     public static Point LayoutDestFor(string lk, int baseW, int baseH, int w, int h, int left, int top,
         int padL, int padT, int padR, int padB)
     {
-        var scr = Style.ScrBoundsFor(lk);
+        // 两条路人车道各自记位置：用户可以把第一条、第二条分别拖到任意位置，
+// 之后不管哪一句落在哪条车道，都用那条车道自己记住的位置（替换进来也继承该车道的位置）。
+        string lkPos = lk;
+        var scr = Style.ScrBoundsFor(lkPos);
         int dx, dy;
         int cw = Math.Max(1, w - padL - padR), ch = Math.Max(1, h - padT - padB);
-        // 额外那条（extra0/1/2）位置完全由「贴左/居中/贴右 + 左右微调 + 上下」算好再传进来，
-        // 不能被布局模式留下的锚点盖掉——不然那三个选项点了跟没点一样
-        bool autoPlace = lk != null && lk.StartsWith("extra");
-        int[] eg = autoPlace ? null : Style.EdgeOf(lk);
-        Point? anc = autoPlace ? null : Style.FreeOf(lk);
+        // 额外那条（extra0/1/2）：以前这里强行忽略锚点，防的是「点了贴左/居中/贴右被旧锚点盖掉」，
+        // 代价是布局模式（Shift+F5）里拖它根本记不住，一松手就弹回原位。
+        // 现在改成锚点优先；三个位置选项一点下去就主动清锚点（OpenPoliceAdjust 里做），两边都不耽误。
+        int[] eg = Style.EdgeOf(lkPos);
+        Point? anc = Style.FreeOf(lkPos);
         if (eg != null)
         {
-            // 用户拖过的位置按「左上角」钉住：卡片变宽（长通报、支援 chip 变多）只朝另一边长，
-            // 不再像中心锚定那样整块往左缩。放在右半屏的卡按右边界钉。
-            bool pinRight = (long)eg[0] + eg[2] / 2 > scr.Width / 2;
-            dx = pinRight ? eg[0] + eg[2] - w + padR : eg[0] - padL;
+            // 边锚存的是「内容左上 + 内容宽」。往哪边钉由这条车道的对齐设置说了算：
+            // 贴左 = 左边不动、宽度变化只往右长；贴右 = 右边不动；居中 = 中心不动。
+            // 以前一律按「在屏幕左半还是右半」自动猜，路人字幕一句长一句短，中心不动时
+            // 左边就一伸一缩，看着像三条不同的字幕在来回换。
+            int egL = eg[0] - padL;                 // 窗口左
+            int egR = eg[0] + eg[2] + padR;         // 窗口右
+            string al = AlignOf(lkPos);
+            if (al == "left")
+            {
+                dx = egL;
+            }
+            else if (al == "right")
+            {
+                dx = egR - w;
+            }
+            else if (al == "center")
+            {
+                dx = egL + (eg[2] - cw) / 2;
+            }
+            else
+            {
+                // 卡片类（警情卡、副条）：宽度随内容变，按贴哪半边屏钉住
+                bool pinRight = (long)eg[0] + eg[2] / 2 > scr.Width / 2;
+                dx = pinRight ? eg[0] + eg[2] - w + padR : eg[0] - padL;
+            }
             dy = eg[1] - padT;
+            // 边锚里记了「拖动时那一帧的内容高」就把上下也按中心钉住：
+            // 拖的时候看到的是整块的中间，退出布局后句子从两行变一行（框变矮），
+            // 只钉顶部的话整块会往上收一截，看着就是「位置又变了」。按中心钉，上下对称收放。
+            if (eg[3] > 0) dy = eg[1] + (eg[3] - ch) / 2 - padT;
         }
         else if (anc.HasValue)
         {
@@ -5509,6 +7042,14 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
         {
             dx = left + (baseW - w) / 2;
             dy = top + (baseH - h) / 2;
+            // 第二条路人车道没被手动拖过时，默认还是往上错开一行，别和第一条叠在一起；
+            // 一旦拖过、有了自己的锚点，就完全按它自己的位置走（上面的分支已经接管）。
+            if (lk == "lane_npc2")
+            {
+                int up = ch + 8;
+                int want = dy - up;
+                dy = (want < 0) ? dy + up : want;
+            }
         }
         if (padL == 0 && padT == 0 && padR == 0 && padB == 0)
         {
@@ -5632,6 +7173,7 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             case "police": return "警情卡片";
             case "lane_npc": return "路人车道";
             case "lane_npc2": return "路人车道2";
+            case "lane_cap": return "卡片下字幕";
             case "music": return "歌词面板";
         }
         return k;
@@ -5739,11 +7281,17 @@ class MusicHud : Form
     long animStartUs;
     bool animating;
     string loggedTitle = "";
+    string hiddenOwnTitle = "";
     bool visibleOn = true;
     float veilTop, veilBottom;   // 歌词行所在窄带的上下边界（遮罩只铺这一条）
     float padRight = 3f;         // 右侧留白（含窗口贴边多出来的那段）
     int zhExtra;                 // 当前句中文额外占几行（0=单行）
     int enExtra;                 // 译文额外占几行（0=单行）
+    int zhAllLines = 1;          // 固定框：当前句折行后的总行数（分页用）
+    long posAnchorUs;            // 快照里 position 的时刻（本地外推的锚）
+    string posAnchorSong = "";
+    double posAnchorPos;
+    int lastPageIdx = -1;        // 上一帧显示的是第几页
     string enScrollKey;          // 跑马灯：当前滚的是哪一句
     long enScrollUs;             // 这句开始滚的时刻
     bool enTickering;            // 正在滚 -> 33ms 定时器每帧重画
@@ -5757,10 +7305,19 @@ class MusicHud : Form
     // 行内对齐（Draw 每帧按 Style.MusicSide 重新给值）
     bool alignRight = true;
     float alignLeft;
+    long diagSetUs;   // 临时诊断节流
+    public static long DiagEvtUs;   // 临时诊断节流（OnMusic 触发）
+    public static long DiagEvSeen;   // 临时诊断节流（原始事件）
     float lastSlotH;             // 上一帧当前句那一格的高度（滚动动画按它算位移）
+    float slotContentH;          // 本句实际内容高度（Draw 分两遍画，上下句那一遍要按它贴边）
+    float animD;                 // 本次换句滚动的距离（换句那一刻的上一句内容高 + 间距，动画中途不再变）
+    long lastPgCheckUs;
+    long lastEnUs;
     float ExtraRowHeight { get { return Math.Max(8, Style.MusicSize) * scale * 1.28f; } }
     float EnRowHeight { get { return Style.MusicEn ? Math.Max(8, Style.MusicSize) * scale * 0.86f : 0f; } }
     float ExtraH { get { return zhExtra * ExtraRowHeight + enExtra * EnRowHeight; } }
+    // 本句和上下句之间能调的那点额外行距（0 = 老间距；正数更松，负数更紧）
+    float GapPx { get { return ExtraRowHeight * Math.Max(-40, Math.Min(80, Style.MusicGap)) / 100f; } }
     public static bool DumpNext;
     public static MusicHud Current;   // 唯一的歌词面板，调位置时要能直接喂样例
     public int AlphaPct = 100;        // 歌词面板整体不透明度（%）
@@ -5857,7 +7414,12 @@ class MusicHud : Form
         DoubleClick += (s, e) =>
         {
             if (!Hud.LayoutEdit) return;
+            // 双击只切左右，不恢复默认：水平换到另一边，垂直位置原样保留
+            Style.MusicSide = (Style.MusicSide == "left") ? "right" : "left";
+            int keepTop = appliedTop;
             Style.ClearLayout(LAYOUT_KEY);
+            try { ApplyStyle(); } catch { }
+            try { Style.SetFree(LAYOUT_KEY, appliedLeft + appliedW / 2, keepTop + appliedH / 2); } catch { }
             try { Render(); } catch { }
             if (Hud.LayoutSaved != null) { try { Hud.LayoutSaved(); } catch { } }
         };
@@ -5972,9 +7534,9 @@ class MusicHud : Form
         Show();
         AttachLayoutMouse();
         ApplyStyle();
-        var t = new System.Windows.Forms.Timer { Interval = 33 };
-        t.Tick += (s, e) => Tick();
-        t.Start();
+        tmr = new System.Windows.Forms.Timer { Interval = 120 };   // 16ms ≈ 60fps：换句/滚动的动画才够顺   // 16ms ≈ 60fps：换句/滚动的动画才够顺（33ms 只有 7 帧，看着一顿一顿）
+        tmr.Tick += (s, e) => Tick();
+        tmr.Start();
     }
 
     protected override CreateParams CreateParams
@@ -6035,11 +7597,11 @@ class MusicHud : Form
         float hLine = hZh + hEn;
         int w = (int)(scr.Width * Math.Max(10, Style.MusicWidth) / 100f);
         // 末尾多留一个行高：滚动动画起始帧整体下移约一行，否则末句会被切掉
-        float hBase = size * 0.30f + hTitle + hArtist + hDiv + size * 0.2f + hLine * 3 + size * 0.25f;
+        float hBase = size * 0.30f + hTitle + hArtist + hDiv + size * 0.2f + hLine * 3 + GapPx * 2 + size * 0.25f;
         float extra = ExtraH;   // 当前句折行时往下加行，不往上顶
         int h = (int)(hBase + extra);
         veilTop = size * 0.30f;                     // 标题上方起
-        veilBottom = size * 0.30f + hTitle + hArtist + hDiv + size * 0.2f + hLine * 3 + extra;
+        veilBottom = size * 0.30f + hTitle + hArtist + hDiv + size * 0.2f + hLine * 3 + GapPx * 2 + extra;
         if (h > (int)(scr.Height * 0.7f)) h = (int)(scr.Height * 0.7f);
         // 窗口往外多长一截，正好贴到屏幕边缘：原生 contrastVeil 的 0.24 是落在屏幕边界上的，
         // 留边距的话渐变会在半路被窗口切出一道竖线
@@ -6083,6 +7645,8 @@ class MusicHud : Form
         if (m == null)
         {
             if (loggedTitle != null) { loggedTitle = null; Hud.Log("[歌词] 清空（歌曲结束或失配）"); }
+            Hud.MusicOwnReset();
+            if (!preview && visibleOn) PanelVisible = false;   // 歌没了就把歌词收起，不用等游戏
             cur = null;
             animating = false;
             SongActive = false;
@@ -6090,11 +7654,33 @@ class MusicHud : Form
             Render();
             return;
         }
+        if (!preview && Style.MusicOwnOnly && !Hud.MusicOwnedNow())
+        {
+            if (hiddenOwnTitle != m.Title)
+            {
+                hiddenOwnTitle = m.Title;
+                Hud.Log("[歌词] 跳过（判定为环境音乐，不是自己放的） " + m.Title);
+            }
+            if (cur != null || SongActive)
+            {
+                cur = null; animating = false; SongActive = false;
+                RebuildLyricTexts(null);
+                Render();
+            }
+            return;
+        }
+        // 歌词跟整块 HUD 一起显隐：认到真歌、用户也没手动收 HUD，就把面板放出来。
+        // 游戏没启动时 hideHud 会把 UserHidden 置上，这里自然就不出歌词（要在桌面调歌词，把进程加进名单就行）。
+        if (!preview && Style.MusicOn && !Hud.UserHidden && !visibleOn) PanelVisible = true;
         if (m.Title != loggedTitle)
         {
             loggedTitle = m.Title;
+            Hud.MusicOwnReset();
             // 面板不显示时，靠这行能分清是"没收到歌"还是"收到了但没画"
-            Hud.Log("[歌词] " + m.Title + " / " + m.Artist + " panel=" + visibleOn + " musicOn=" + Style.MusicOn
+            float eimb, edir;
+            string ownTag = Hud.MusicEnvAvg(500, out eimb, out edir)
+                ? " 来源 左右差=" + eimb.ToString("0.0") + "dB dir=" + edir.ToString("0.00") : " 来源 无采样";
+            Hud.Log("[歌词] " + m.Title + " / " + m.Artist + " panel=" + visibleOn + " musicOn=" + Style.MusicOn + ownTag
                 + " cues=" + m.Cues.Count + " win=" + Bounds.X + "," + Bounds.Y + " " + Bounds.Width + "x" + Bounds.Height
                 + " screen=" + Style.ScrBounds().Width + "x" + Style.ScrBounds().Height);
         }
@@ -6104,20 +7690,68 @@ class MusicHud : Form
                        || cur.Title != m.Title || cur.Cues.Count != m.Cues.Count;
         if (cur == null || cur.Title != m.Title) ApplyStyle();
         cur = m;
+        // 分页用的平滑时钟：快照里的 position 是这一帧的位置，本地按时间往后推，
+        // 这样句内翻页才跟得上唱到哪（快照间隔内不至于停在上一页）
+        posAnchorUs = Worker.NowUs(); posAnchorSong = m.AudioId ?? ""; posAnchorPos = m.Position; lastPageIdx = -1;
         UpdateExtraRow();
         setUs = Worker.NowUs();
         if (changed)
         {
+            // 换句：先记下「上一句内容有多高 + 间距」，这次滚动的距离就按它走。
+            // 不记下来的话，动画中途 slotContentH 已经变成新句的高度，位移会中途变，
+            // 看起来就是滚到一半突然加速/回头
+            animD = (slotContentH > 1f ? slotContentH : 0f) + GapPx;
             animStartUs = setUs;
             animating = true;
+            try { if (tmr != null) tmr.Interval = 33; } catch { }
         }
         Render();
     }
+    // 播放位置：快照值 + 距那次快照的本地时长（最多补 2 秒，暂停时不至于跑飞）
+    double PosNow()
+    {
+        if (cur == null) return 0;
+        double p = cur.Position;
+        if (posAnchorUs > 0 && posAnchorSong == (cur.AudioId ?? ""))
+        {
+            double d = (Worker.NowUs() - posAnchorUs) / 1000000.0;
+            if (d > 0 && d < 2.0) p = posAnchorPos + d;
+        }
+        return p;
+    }
+
+    // 固定框里当前该显示第几页（没开固定框、或这句一页就放得下，都返回 0）
+    int CurrentPageIdx()
+    {
+        if (cur == null || !Style.MusicFixedBox) return 0;
+        MusicCue c = null;
+        for (int i = 0; i < cur.Cues.Count; i++)
+            if (cur.Cues[i].Index == cur.CurrentIndex) { c = cur.Cues[i]; break; }
+        if (c == null) return 0;
+        int boxL = Math.Max(1, Math.Min(3, Style.MusicBoxLines));
+        if (zhAllLines <= boxL) return 0;
+        int pages = (zhAllLines + boxL - 1) / boxL;
+        double span = c.End - c.Start;
+        if (span <= 0.2) return 0;
+        // 一句太短、分页后每页不到 0.9 秒：翻也看不清，干脆不翻，只显示第一页
+        if (span / pages < 0.9) return 0;
+        double prog = (PosNow() - c.Start) / span;
+        if (prog < 0) prog = 0;
+        if (prog > 1) prog = 1;
+        int pi = (int)(prog * pages);
+        if (pi > pages - 1) pi = pages - 1;
+        if (pi < 0) pi = 0;
+        return pi;
+    }
+
     // 当前这句放不下就折行（一般在空格/标点处断）：面板往下多长几行，不缩字号也不加省略号
     const int MaxWrapLines = 3;
     void UpdateExtraRow()
     {
         int zhX = 0, enX = 0;
+        zhAllLines = 1;
+        // 固定框连"还没开始唱"的时候也是这么高，不然前奏/间奏面板会矮一行再长回来
+        if (Style.MusicFixedBox) zhX = Math.Max(1, Math.Min(3, Style.MusicBoxLines)) - 1;
         if (cur != null)
         {
             MusicCue c = null;
@@ -6130,7 +7764,15 @@ class MusicHud : Form
                 using (var g = Graphics.FromHwnd(IntPtr.Zero))
                 {
                     string zh = c.Translation.Length > 0 ? c.Translation : c.Original;
-                    zhX = Wrap(g, zh, sz, rowW, MaxWrapLines).Count - 1;
+                    zhAllLines = Math.Max(1, Wrap(g, zh, sz, rowW, 96).Count);
+                    if (Style.MusicFixedBox)
+                    {
+                        // 固定框：不管这句多长，这一格永远是固定的几行高，长句超出的部分靠翻页
+                        int boxL = Math.Max(1, Math.Min(3, Style.MusicBoxLines));
+                        zhX = boxL - 1;
+                    }
+                    else
+                        zhX = Math.Min(zhAllLines, MaxWrapLines) - 1;
                     // 英文原句改成单行跑马灯，不再折行占额外行
                     enX = 0;
                 }
@@ -6156,15 +7798,34 @@ class MusicHud : Form
 
     public void ForceRender() { Render(); }
 
-    void Tick()
+    // 渲染搬到后台线程：UpdateLayeredWindow 一次要 14~15ms（等 DWM 合成），
+    // 以前这在 UI 线程里跑，一帧就堵住消息循环 15ms，鼠标消息全排在后面 = 卡。
+    // 现在 UI 线程只负责把「该重画了」丢出去，渲染和上传都在线程池里做。
+    int rendering;
+    static long tR;   // 帧起始时间戳（日志已撤，Render 里还在用）
+    readonly object renderLock = new object();   // 后台渲染和 SetMusic/ApplyStyle 里的直接渲染互斥
+    void PostRender()
+    {
+        if (Interlocked.CompareExchange(ref rendering, 1, 0) != 0) return;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try { Render(); }
+            catch { }
+            finally { Interlocked.Exchange(ref rendering, 0); }
+        });
+    }
+
+    public void Tick()
     {
         long now = Worker.NowUs();
+        tkCount++;
+        if (tmr != null) tmr.Interval = enTickering ? 33 : 120;
         if (cur == null) return;
         if (cur.ValidUntilUs > 0 && now > cur.ValidUntilUs + 400000)
         {
             cur = null;
             animating = false;
-            Render();
+            PostRender();
             return;
         }
         // 引擎没给 valid_until（或给 0）时，上面那条永远不成立：歌早停了，最后一句还挂在屏上。
@@ -6175,25 +7836,56 @@ class MusicHud : Form
             animating = false;
             SongActive = false;
             Hud.Log("[歌词] 超时收掉（12 秒没有新快照）");
-            Render();
+            PostRender();
             return;
         }
         if (animating)
         {
-            if (now - animStartUs >= 240000) animating = false;
-            Render();
+            if (now - animStartUs >= 440000) { animating = false; if (tmr != null) tmr.Interval = 120; }
+            else if (tmr != null && tmr.Interval != 33) tmr.Interval = 33;   // 动画 30fps：滚动看着没差别，CPU 省一半
+            PostRender();
             return;
         }
-        if (enTickering) Render();   // 英文在滚：每帧重画，位移按时间算
+        if (enTickering && now - lastEnUs >= 33000) { lastEnUs = now; PostRender(); }   // 英文在滚：30fps 就够，60fps 白烧 CPU
+        // 固定框翻页：句内到时间点了就换下一页（100ms 查一次，页变了才重画）
+        // Tick 现在是 16ms 一帧，页码别每帧都算
+        if (now - lastPgCheckUs >= 100000)
+        {
+            lastPgCheckUs = now;
+            int pg = CurrentPageIdx();
+            if (pg != lastPageIdx) { lastPageIdx = pg; Render(); }
+        }
+        if (tmr != null) tmr.Interval = enTickering ? 33 : 120;
     }
 
+    Bitmap bufFill, bufOut, bufDst;
+    static Bitmap EnsureBuf(ref Bitmap b, int w, int h, bool clear)
+    {
+        if (b == null || b.Width != w || b.Height != h)
+        {
+            if (b != null) b.Dispose();
+            b = new Bitmap(Math.Max(1, w), Math.Max(1, h), PixelFormat.Format32bppArgb);
+        }
+        if (clear)
+            using (var g0 = Graphics.FromImage(b)) g0.Clear(Color.Transparent);
+        return b;
+    }
+
+    System.Windows.Forms.Timer tmr;
+    int rcCount; long rcStatUs; int tkCount;
     public void Render()
     {
+        lock (renderLock)
+        {
+        rcCount++;
+        tR = Worker.NowUs();
         if (!IsHandleCreated) return;
         int w = logW > 0 ? logW : Width, h = logH > 0 ? logH : Height;
-        using (var maskFill = new Bitmap(w, h, PixelFormat.Format32bppArgb))
-        using (var maskOut = new Bitmap(w, h, PixelFormat.Format32bppArgb))
-        using (var outbmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+        // 三张中间位图复用：之前每帧 new 三张 w×h 的 32bpp 图（滚动时每秒 60 帧），
+        // 分配 + GC 抖动很可观，鼠标都能感觉出来。尺寸没变就一直用同一批。
+        var maskFill = EnsureBuf(ref bufFill, w, h, false);   // 后面紧跟 g.Clear(Black)，这里不用再清一遍
+        var maskOut = EnsureBuf(ref bufOut, w, h, false);
+        var outbmp = EnsureBuf(ref bufDst, w, h, false);
         {
             var rects = new List<RectangleF>();
             var cols = new List<Color>();
@@ -6207,14 +7899,14 @@ class MusicHud : Form
                 go.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
                 go.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-                if (visibleOn && Style.MusicOn && cur != null)
+                if (visibleOn && (Style.MusicOn || Hud.MusicPreviewOn) && cur != null)
                 {
                     Draw(g, go, rects, cols, w, h, true);    // 先画上/下句
                     Draw(g, go, rects, cols, w, h, false);   // 标题/歌手/分隔线/当前句压在上面
                 }
             }
             Hud.CompositeRows(maskFill, maskOut, outbmp, rects, cols);
-            if (visibleOn && Style.MusicOn && cur != null)
+            if (visibleOn && (Style.MusicOn || Hud.MusicPreviewOn) && cur != null)
             {
                 // 原生 contrastBounds：竖着只圈到歌词内容那一条（上下各 +18），横着一直铺到屏幕外缘
                 int pad = (int)(18 * scale);
@@ -6239,6 +7931,7 @@ class MusicHud : Form
                 catch { }
             }
             Apply(outbmp);
+        }
         }
     }
 
@@ -6281,21 +7974,39 @@ class MusicHud : Form
         float hLine = hZh + hEn;      // 固定节距
 
         float y = size * 0.30f;
+        // 上句向上滚出时会压到歌名下面那条横线：softPass（上/下句那一遍）整体裁到线以下，
+        // 滚到线就切断，不再叠在歌名和线上。线本身在第二遍画，正好把切边盖住。
+        System.Drawing.Drawing2D.GraphicsState gsClipG = null, gsClipGo = null;
+        if (softPass)
+        {
+            // 往下再让一点：上句在碰到线之前就断，留一点空隙，不至于贴着线切开。
+            // 但提前量不能超过「上句静止时离线的距离」（0.12×字号 + 英文行高），否则上句本身就被削顶
+            float early = Math.Min(8f * scale, 0.10f * size);
+            float divBottom = size * 0.30f + hTitle + hArtist + 6 * scale + Math.Max(1.5f, 2f * scale) + early;
+            var crClip = new RectangleF(0, divBottom, w, Math.Max(1f, h - divBottom));
+            gsClipG = g.Save();
+            gsClipGo = go.Save();
+            g.SetClip(crClip, System.Drawing.Drawing2D.CombineMode.Intersect);
+            go.SetClip(crClip, System.Drawing.Drawing2D.CombineMode.Intersect);
+        }
         if (!softPass)
         {
             RowR(g, go, cur.Title, size * 0.75f, FontStyle.Regular, titleC, y, hTitle, rowW, right, rects, cols, 0.72f);
             RowR(g, go, cur.Artist, size * 0.5625f, FontStyle.Regular, artistC, y + hTitle, hArtist, rowW, right, rects, cols, 0.82f);
 
-            // 96×1 分隔线，右对齐
-            using (var lb = new SolidBrush(Color.FromArgb(255, 46, 46, 48)))
+            // 歌名/歌手下面那条分隔线：原来 96px 宽 + (46,46,48)，压在游戏暗画面上几乎看不见，
+            // 现在按歌词块宽度的 45% 走（最长 360px）+ 提亮到 158 灰，粗细 2px
+            Color divC = Color.FromArgb(255, 158, 160, 170);
+            using (var lb = new SolidBrush(divC))
             {
-                float lw = 96 * scale;
+                float lw = Math.Min(rowW * 0.45f, 360f * scale);
+                if (lw < 96 * scale) lw = Math.Min(rowW, 96 * scale);
                 float lxPos = alignRight ? right - lw : lx;
-                var lr = new RectangleF(lxPos, y + hTitle + hArtist + 6 * scale, lw, Math.Max(1f, 1f * scale));
+                var lr = new RectangleF(lxPos, y + hTitle + hArtist + 6 * scale, lw, Math.Max(1.5f, 2f * scale));
                 g.FillRectangle(lb, lr);
                 go.FillRectangle(lb, lr);
                 rects.Add(lr);
-                cols.Add(Color.FromArgb(255, 46, 46, 48));
+                cols.Add(divC);
             }
         }
         y += hTitle + hArtist;
@@ -6326,42 +8037,96 @@ class MusicHud : Form
         float extra = ExtraH;
         float curSlot = hZh + zhExtra * ExtraRowHeight + hEn + enExtra * EnRowHeight;
         float nbSize = size * 0.88f;         // 上下句比当前句略小，层次更像原生
-        float rollPrev = 0, rollMain = 0;
+        // ── 滚轮（老虎机鼓轮）模型 ──
+        // 三格歌词挂在一个竖直鼓轮的圆周上，换句是鼓轮在转、不是整块平移：
+        //   每格有自己的弧角 φ，屏幕位移 = R·sin(φ)，纵向高度 = 原高·cos(φ)。
+        //   本句从下面转上来时先被压扁，转到正中（φ=0）才恢复原高。
+        float rollAmt = Math.Min(1f, Math.Max(0f, Style.MusicArc / 100f));
+        float dphi = Math.Min(1.45f, rollAmt * 2.2f);                       // 相邻两格的弧角（rad）
+        float lineStep = hLine + GapPx;                                                  // 上句的节距：固定一格，跟本句几行无关
+        float stepDown = Math.Max(hLine, slotContentH > 1f ? slotContentH : hLine) + GapPx;   // 下句按本句实际内容高，多行时不重叠
+        float Rup = dphi > 0.01f ? lineStep / (float)Math.Sin(dphi) : 0f;
+        float Rdn = dphi > 0.01f ? stepDown / (float)Math.Sin(dphi) : 0f;
+        float pAnim = 1f;                                    // 1 = 已经停在正中
         if (animating)
         {
-            float p = (Worker.NowUs() - animStartUs) / 220000f;
+            float p = (Worker.NowUs() - animStartUs) / 420000f;
             if (p < 0) p = 0;
             if (p > 1) p = 1;
-            p = 1 - (1 - p) * (1 - p);
-            rollPrev = (1 - p) * hLine;
-            // 当前句/下句按“上一帧那一格”的高度起跳，折行切换时位置才对得上
-            rollMain = (1 - p) * (lastSlotH > 1f ? lastSlotH : curSlot);
+            // smootherstep：起步和收尾都更软，比 ease-out 二次方自然
+            pAnim = p * p * p * (p * (p * 6f - 15f) + 10f);
         }
+        float phiP = -dphi * pAnim;
+        float phiC = dphi * (1f - pAnim);
+        float phiN = dphi * (2f - pAnim);
+        float rollPrev = Rup * ((float)Math.Sin(phiP) - (float)Math.Sin(-dphi));
+        float rollMain = Rdn * (float)Math.Sin(phiC);
+        float rollNext = Rdn * ((float)Math.Sin(phiN) - (float)Math.Sin(dphi));
+        float ysPrev = (float)Math.Cos(phiP);
+        float ysCur = (float)Math.Cos(phiC);
+        float ysNext = (float)Math.Cos(phiN);
 
-        // 上句 → 当前句 → 下句，节距固定；当前句折行时它那一格变高，下句跟着往下挪
+        // 上句 → 当前句 → 下句
+        // 注意：上/下句在 softPass 那一遍画（先画上下句、当前句压在上面），
+        // 当前句那遍算出来的内容高度存进 slotContentH，供下一遍用（同句内稳定，差一帧看不出来）
+        y += hLine + GapPx;
+        float curTop = y;                 // 本句那一格的顶（固定框里内容从这里往下排）
+        // 上句严格放在「本句上方一格」的位置，换句时和本句一起沿弧线转，三格间距相等才像滚轮
         if (softPass && prev != null)
-            RowR(g, go, Show(prev), nbSize, FontStyle.Regular, neighbor, y + hEn * 0.58f + rollPrev, hZh, rowW, right, rects, cols);
-        y += hLine;
+        {
+            // 上句固定只占一行（超宽就截断加省略号）：折成两行的上句会顶到歌名那条线上被切掉，
+            // 还会把本句整体往下挤，换句时整块跟着跳。一行高度恒定，滚轮节距才稳。
+            float psz = animating ? size + (nbSize - size) * pAnim : nbSize;
+            string ptxt = OneLine(g, Show(prev), psz, rowW);
+            float stepUp = hZh + GapPx;
+            float py = curTop - stepUp;
+            if (animating && dphi > 0.01f)
+                py += (stepUp / (float)Math.Sin(dphi)) * ((float)Math.Sin(phiP) - (float)Math.Sin(-dphi));
+            Color pc = animating ? Mix2(main, neighbor, pAnim) : neighbor;
+            ArcRow(g, go, ptxt, psz, pc, py, hZh, rowW, right, rects, cols, Style.MusicArc, +1, ysPrev);
+        }
         if (curc != null && !softPass)
         {
+            Color curColor = animating ? Mix2(neighbor, main, pAnim) : main;   // 从下面转上来时由暗转亮
             string zh = curc.Translation.Length > 0 ? curc.Translation : curc.Original;
             string en = Style.MusicEn && curc.Translation.Length > 0 ? curc.Original : "";
-            var zl = Wrap(g, zh, size, rowW, MaxWrapLines);
+            int boxL = Math.Max(1, Math.Min(3, Style.MusicBoxLines));
+            // 固定框：先把整句折成全部行（不丢字），再按框的行数分页；非固定框仍按老规矩最多 3 行
+            var zl = Wrap(g, zh, size, rowW, Style.MusicFixedBox ? 64 : MaxWrapLines);
             if (zl.Count == 0) zl.Add(zh);
-            // 英文那行不许比中文还宽：滚动带按中文实际宽度收（最少留 60%，太窄没法读）
-            float zhW = 0f;
-            using (var zf = new Font("Microsoft YaHei UI", size, FontStyle.Regular, GraphicsUnit.Pixel))
-                foreach (var zln in zl) if (zln.Length > 0) zhW = Math.Max(zhW, g.MeasureString(zln, zf).Width);
-            float enBand = zhW > 1f ? Math.Max(rowW * 0.75f, Math.Min(rowW, zhW)) : rowW;
+            int pageStart = 0, pageCount = zl.Count;
+            if (Style.MusicFixedBox && zl.Count > boxL)
+            {
+                int pages = (zl.Count + boxL - 1) / boxL;
+                double span = curc.End - curc.Start;
+                // 每页不到 0.9 秒就别翻了（唱太快，翻了也读不到），只显示第一页
+                if (span > 0.2 && span / pages < 0.9) pages = 1;
+                double prog = span > 0.2 ? (PosNow() - curc.Start) / span : 0;
+                if (pages <= 1) prog = 0;
+                if (prog < 0) prog = 0;
+                if (prog > 1) prog = 1;
+                int pi = (int)(prog * pages);
+                if (pi > pages - 1) pi = pages - 1;
+                if (pi < 0) pi = 0;
+                pageStart = pi * boxL;
+                pageCount = Math.Min(boxL, zl.Count - pageStart);
+            }
+            // 英文那行不再按中文实际宽度收窄：左对齐时一直铺到窗口右边缘（也就是屏幕那侧边沿），
+            // 右对齐时向左铺到左边缘。中文块多宽不影响英文能占多宽
+            float enBand = alignRight ? right : Math.Max(rowW, right - alignLeft);
 
             float off = y + rollMain;
-            for (int i = 0; i < zl.Count; i++)
+            // 固定框里本句从框顶往下排：单行时就贴在框顶，
+            // 上句和本句的间距跟没开固定框时一样；要多松多紧交给「行距」调
+            for (int i = 0; i < pageCount; i++)
             {
                 float rh = i == 0 ? hZh : ExtraRowHeight;
-                if (en.Length == 0 && zl.Count == 1) rh = curSlot;   // 没有译文：中文占满整格居中
-                RowR(g, go, zl[i], size, FontStyle.Regular, main, off, rh, rowW, right, rects, cols, 0.92f);
+                if (en.Length == 0 && pageCount == 1 && !Style.MusicFixedBox) rh = curSlot;   // 没有译文：中文占满整格居中
+                RowR(g, go, zl[pageStart + i], size, FontStyle.Regular, curColor, off, rh, rowW, right, rects, cols, 0.92f, ysCur);
                 off += rh;
             }
+            float bottom = off + (en.Length > 0 ? hEn : 0f);   // 本句实际内容底（已含 rollMain）
+            slotContentH = Math.Max(1f, bottom - (y + rollMain));
             // 英文原句一行到底：放得下就正常对齐，放不下就横向滚动（同卡片下方那条窄条）
             if (en.Length > 0)
             {
@@ -6380,7 +8145,11 @@ class MusicHud : Form
         else if (curc == null && softPass)
         {
             if (held != null)
-                RowR(g, go, Show(held), size, FontStyle.Regular, neighbor, y + rollMain, curSlot, rowW, right, rects, cols);
+                // 本句唱完、下一句还没开始的空档：hold 住刚唱完那句。
+                // 固定框里要和正常本句一样贴着框顶画（高度给 hZh），
+                // 之前按 3 行整格居中，这一瞬间整块会往下掉一行，等下一句到了才回位
+                RowR(g, go, Show(held), size, FontStyle.Regular, neighbor, y + rollMain,
+                    Style.MusicFixedBox ? hZh : curSlot, rowW, right, rects, cols);
             else if (next != null)
             {
                 // 还没到第一句（前奏）：把下一句直接摆在中间，不留空格
@@ -6388,14 +8157,66 @@ class MusicHud : Form
                 next = null;
             }
         }
-        y += curSlot;
+        y += curSlot + GapPx;
         if (softPass && next != null)
-            RowR(g, go, Show(next), nbSize, FontStyle.Regular, neighbor, y + rollMain, hZh, rowW, right, rects, cols);
+        {
+            // 固定框：下句贴着本句「实际内容」的底边排（1 行句也不会在下面空掉两行），
+            // 非固定框仍按整格走，保持老样子
+            float ny = curTop + stepDown + rollNext;   // 下句同样严格一格，跟着轮子转
+            // 下句也固定一行 + 省略号：长句硬截会把后半句直接吞掉，看着像掉字
+            ArcRow(g, go, OneLine(g, Show(next), nbSize, rowW), nbSize, neighbor, ny, hZh, rowW, right, rects, cols, Style.MusicArc, -1, ysNext);
+        }
         lastSlotH = curSlot;
+        if (gsClipG != null) { g.Restore(gsClipG); go.Restore(gsClipGo); }
+    }
+
+    // 上/下句固定一行：超宽截断加省略号（带缓存，滚动时每帧都要用）
+    static readonly Dictionary<string, string> oneLineCache = new Dictionary<string, string>();
+    static string OneLine(Graphics g, string s, float fontPx, float maxW)
+    {
+        if (string.IsNullOrEmpty(s) || maxW <= 0) return s;
+        string ck = s + "|" + (int)Math.Round(fontPx * 4) + "|" + (int)maxW;
+        lock (oneLineCache) { string hit; if (oneLineCache.TryGetValue(ck, out hit)) return hit; }
+        string t = s;
+        using (var f = new Font("Microsoft YaHei UI", fontPx, FontStyle.Regular, GraphicsUnit.Pixel))
+        {
+            if (g.MeasureString(t, f).Width > maxW)
+            {
+                int n = t.Length;
+                while (n > 1 && g.MeasureString(t.Substring(0, n) + "…", f).Width > maxW) n--;
+                t = t.Substring(0, n).TrimEnd() + "…";
+            }
+        }
+        lock (oneLineCache)
+        {
+            if (oneLineCache.Count > 256) oneLineCache.Clear();
+            oneLineCache[ck] = t;
+        }
+        return t;
     }
 
     // 折行：按宽度把一句拆成最多 maxLines 行；不加省略号，第二行太短时往回让几个字
+    // Wrap 结果缓存：折行要跑多轮 MeasureString，同一句 + 同字号 + 同宽度结果是固定的
+    static readonly Dictionary<string, List<string>> wrapCache = new Dictionary<string, List<string>>();
     static List<string> Wrap(Graphics g, string s, float fontPx, float maxW, int maxLines)
+    {
+        if (string.IsNullOrEmpty(s) || maxLines <= 0) return new List<string>();
+        string ck = s + "|" + (int)Math.Round(fontPx * 4) + "|" + (int)maxW + "|" + maxLines;
+        lock (wrapCache)
+        {
+            List<string> hit;
+            if (wrapCache.TryGetValue(ck, out hit)) return new List<string>(hit);
+        }
+        var r = WrapCore(g, s, fontPx, maxW, maxLines);
+        lock (wrapCache)
+        {
+            if (wrapCache.Count > 256) wrapCache.Clear();
+            wrapCache[ck] = new List<string>(r);
+        }
+        return r;
+    }
+
+    static List<string> WrapCore(Graphics g, string s, float fontPx, float maxW, int maxLines)
     {
         var res = new List<string>();
         if (string.IsNullOrEmpty(s) || maxLines <= 0) return res;
@@ -6563,56 +8384,81 @@ class MusicHud : Form
 
     // 英文原句一行到底：放得下就按对齐贴着放，放不下就横向滚（跟警用卡片下方那条窄条一个做法），
     // 不再因为差几个单词就往下一行折、把一句歌切成好几段。
+    // 英文原句那条：整行先渲成一张位图（描边一次算完），滚动时只是平移贴图。
+    // 以前的写法每帧要 8 次 DrawString 一条几百上千像素宽的长句，30fps 就把一个核吃满了
+    Bitmap enBmp; string enKey;
     void RowRTicker(Graphics g, Graphics go, string text, float sizePx, Color c,
                     float y, float rowH, float rowW, float right,
                     List<RectangleF> rects, List<Color> cols)
     {
         if (string.IsNullOrEmpty(text)) return;
+        float ring = Style.EnRing(Style.EnOutMusic, Style.OutMusic);
+        int pad = (int)Math.Ceiling(Math.Max(0f, ring)) + 2;
+        float tw, hh, by;
         using (var f = new Font("Microsoft YaHei UI", sizePx, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (var b = new SolidBrush(Color.White))
-        using (var sf = new StringFormat
         {
-            Alignment = StringAlignment.Near,
-            LineAlignment = StringAlignment.Center,
-            FormatFlags = StringFormatFlags.NoWrap
-        })
-        {
-            float tw = g.MeasureString(text, f).Width;
-            float hh = f.GetHeight(g);
-            float by = y + (rowH - hh) / 2f;
-            if (tw <= rowW)
+            tw = g.MeasureString(text, f).Width;
+            hh = f.GetHeight(g);
+            by = y + (rowH - hh) / 2f;
+            string key = text + "|" + ((int)sizePx) + "|" + ((int)(ring * 10));
+            if (enBmp == null || enKey != key)
             {
-                float x0 = alignRight ? right - tw : alignLeft;
-                var r0 = new RectangleF(x0, by, tw + 1, hh);
-                Hud.DrawMasked(g, go, text, f, r0, sf, b, Style.EnRing(Style.EnOutMusic, Style.OutMusic));
-                rects.Add(r0); cols.Add(c);
-                enTickering = false;
-                enScrollKey = null;
-                return;
+                if (enBmp != null) enBmp.Dispose();
+                var nb = new Bitmap(Math.Max(8, (int)Math.Ceiling(tw) + pad * 2), Math.Max(8, (int)Math.Ceiling(hh) + pad * 2), PixelFormat.Format32bppArgb);
+                using (var ng = Graphics.FromImage(nb))
+                {
+                    ng.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                    using (var b2 = new SolidBrush(Color.White))
+                    using (var sf2 = new StringFormat
+                    {
+                        Alignment = StringAlignment.Near,
+                        LineAlignment = StringAlignment.Center,
+                        FormatFlags = StringFormatFlags.NoWrap
+                    })
+                    {
+                        var rr = new RectangleF(pad, pad, tw + 1, hh);
+                        ng.DrawString(text, f, b2, rr, sf2);
+                        if (ring > 0f)
+                        {
+                            int n = ring < 1.5f ? 8 : (ring < 3f ? 12 : 20);
+                            for (int k2 = 0; k2 < n; k2++)
+                            {
+                                double a = Math.PI * 2 * k2 / n;
+                                float dx = (float)(Math.Cos(a) * ring), dy = (float)(Math.Sin(a) * ring);
+                                ng.DrawString(text, f, b2, new RectangleF(rr.X + dx, rr.Y + dy, rr.Width, rr.Height), sf2);
+                            }
+                        }
+                    }
+                }
+                enBmp = nb; enKey = key;
             }
-            if (enScrollKey != text) { enScrollKey = text; enScrollUs = Worker.NowUs(); }
-            float span = tw - rowW;                     // 还要滚多远才露到尾巴
-            float speed = 44f * scale;                  // 每秒像素（跟着面板缩放）
-            float gapPx = 26f * scale;                  // 滚到底停一下再从头来
-            float cycle = (span + gapPx) / Math.Max(1f, speed);
-            float tt = (Worker.NowUs() - enScrollUs) / 1000000f;
-            float off = (tt % cycle) * speed;
-            if (off > span) off = span;
-            // 从「那句的开头」开始露，往后滚；滚到尾巴正好贴住右（左）边
-            var clip = new RectangleF(alignRight ? right - rowW : alignLeft, by, rowW, hh + 2f);
-            float x = clip.X - off;
-            var s1 = g.Save();
-            var s2 = go.Save();
-            g.SetClip(clip);
-            go.SetClip(clip);
-            Hud.DrawMasked(g, go, text, f, new RectangleF(x, by, tw + 2, hh), sf, b, Style.EnRing(Style.EnOutMusic, Style.OutMusic));
-            g.Restore(s1);
-            go.Restore(s2);
-            rects.Add(clip); cols.Add(c);
-            enTickering = true;
         }
+        if (tw <= rowW)
+        {
+            float x0 = alignRight ? right - tw : alignLeft;
+            g.DrawImage(enBmp, x0 - pad, by - pad);
+            rects.Add(new RectangleF(x0, by, tw + 1, hh)); cols.Add(c);
+            enTickering = false;
+            enScrollKey = null;
+            return;
+        }
+        if (enScrollKey != text) { enScrollKey = text; enScrollUs = Worker.NowUs(); }
+        float span = tw - rowW;
+        float speed = 44f * scale;
+        float gapPx = 26f * scale;
+        float cycle = (span + gapPx) / Math.Max(1f, speed);
+        float tnow = (Worker.NowUs() - enScrollUs) / 1000000f;
+        float off = (tnow % cycle) * speed;
+        if (off > span) off = span;
+        float clipX = alignRight ? right - rowW : alignLeft;
+        var clip = new RectangleF(clipX, by, rowW, hh + 2f);
+        var s1 = g.Save();
+        g.SetClip(clip);
+        g.DrawImage(enBmp, clipX - off - pad, by - pad);
+        g.Restore(s1);
+        rects.Add(clip); cols.Add(c);
+        enTickering = true;
     }
-    // 关闭滚动时的英文行：一行到底，放不下就截断加省略号
     void RowREllipsis(Graphics g, Graphics go, string text, float sizePx, Color c,
                       float y, float rowH, float rowW, float right,
                       List<RectangleF> rects, List<Color> cols)
@@ -6641,50 +8487,247 @@ class MusicHud : Form
             Hud.DrawMasked(g, go, t, f, r, sf, b, Style.EnRing(Style.EnOutMusic, Style.OutMusic));
             rects.Add(r); cols.Add(c);
         }
-    }    void RowR(Graphics g, Graphics go, string text, float sizePx, FontStyle st, Color c,
-              float y, float rowH, float rowW, float right,
-              List<RectangleF> rects, List<Color> cols, float minScale = 1f)
+    }    // 单行沿弧线画（模仿圆形轮盘）：每个字按它在行内的横向位置绕自身转一点，
+// 并按曲率往下/往上浮——上句中间高两端低，下句中间低两端高，看起来像贴在一个球面前面
+    // 单行沿弧线画（模仿圆形轮盘）：每个字按它在行内的横向位置绕自身转一点，
+    // 并按曲率往下/往上浮——上句中间高两端低，下句中间低两端高，看起来像贴在一个球面前面。
+    // 性能：弧行只在「文本/字号/弧度」变化时重画一次到离屏位图，滚动时只是搬图；
+    // 逐字 DrawString 每帧重画过一次（一句 30 多字 × 每字 8~20 次描边 = 上千次），CPU 直接打满
+    Bitmap arcBmpA, arcBmpB;
+    string arcKeyA, arcKeyB;
+    readonly object arcLock = new object();
+
+    void ArcRow(Graphics g, Graphics go, string text, float sizePx, Color c,
+                float y, float rowH, float rowW, float right,
+                List<RectangleF> rects, List<Color> cols, float arcPct, int dir, float yScale = 1f)
     {
+        if (rowH <= 0 || rowW <= 0) return;
+        // 滚轮只做上下：行内不再左右弯，纵向压缩由调用方按 cos(弧角) 传进来
+        RowR(g, go, text, sizePx, FontStyle.Regular, c, y, rowH, rowW, right, rects, cols, 1f, yScale);
+        return;
+        float sz = sizePx;
+        string tt = Fit(g, ref sz, text, rowW, FontStyle.Regular);
+        if (tt.Length == 0) return;
+
+        float arcTw;
+        using (var fm = new Font("Microsoft YaHei UI", sz, FontStyle.Regular, GraphicsUnit.Pixel))
+            arcTw = Math.Min(rowW, g.MeasureString(tt, fm).Width);
+        bool isPrev = dir > 0;
+        string key = tt + "|" + ((int)sz) + "|" + ((int)(arcPct * 10)) + "|" + dir + "|" + ((int)rowW);
+        Bitmap bmp;
+        float hh;
+        lock (arcLock)
+        {
+            bmp = isPrev ? arcBmpA : arcBmpB;
+            if (bmp == null || key != (isPrev ? arcKeyA : arcKeyB) || bmp.Width < 4)
+            {
+                using (var f2 = new Font("Microsoft YaHei UI", sz, FontStyle.Regular, GraphicsUnit.Pixel))
+                {
+                    float hh0 = f2.GetHeight(g);
+                    float total0 = g.MeasureString(tt, f2).Width;
+                    // 真圆弧（炉石匹配转盘那种滚筒）：整行贴在一个圆上，每字切角 = asin(dx*sinθ)，下沉 = R(1-cos)
+                    float thetaMax = (float)(arcPct / 100.0 * 10.0 * Math.PI / 180.0);   // 行内只留轻微倾斜，主弧感交给三行位置
+                    float sinT = (float)Math.Sin(thetaMax);
+                    float tw0m = Math.Min(rowW, total0);
+                    float half0m = Math.Max(1f, tw0m / 2f);
+                    float rad0 = half0m / Math.Max(0.001f, sinT);
+                    float maxDrop = rad0 * (1f - (float)Math.Sqrt(Math.Max(0f, 1f - sinT * sinT)));
+                    int bw = (int)Math.Ceiling(tw0m + maxDrop * 1.2f + hh0 * sinT + 10f);
+                    int bh = (int)Math.Ceiling(hh0 + maxDrop * 2f + 8f);
+                    var nb = new Bitmap(Math.Max(8, bw), Math.Max(8, bh), PixelFormat.Format32bppArgb);
+                    using (var ng = Graphics.FromImage(nb))
+                    {
+                        ng.SmoothingMode = SmoothingMode.AntiAlias;
+                        ng.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                        using (var b2 = new SolidBrush(Color.White))
+                        using (var sf2 = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                        {
+                            float tw0 = Math.Min(rowW, total0);
+                            float half0 = Math.Max(1f, tw0 / 2f);
+                            float cx0 = tw0 / 2f;
+                            float cur0 = 0;
+                            for (int i = 0; i < tt.Length; i++)
+                            {
+                                string ch = tt.Substring(i, 1);
+                                float cw = g.MeasureString(ch, f2).Width;
+                                float ccx = cur0 + cw / 2f;
+                                float dx = (ccx - cx0) / half0;
+                                if (dx < -1f) dx = -1f; else if (dx > 1f) dx = 1f;
+                                float angR = (float)Math.Asin(dx * sinT);
+                                float deg = angR * 180f / (float)Math.PI;
+                                float dy = dir * rad0 * (1f - (float)Math.Cos(angR));
+                                var st = ng.Save();
+                                ng.TranslateTransform(ccx + hh0 * sinT + 5f, bh / 2f + dy);
+                                ng.RotateTransform(deg);
+                                ng.DrawString(ch, f2, b2, new RectangleF(-cw / 2f, -hh0 / 2f, cw + 2f, hh0), sf2);
+                                ng.Restore(st);
+                                cur0 += cw;
+                            }
+                        }
+                    }
+                    if (isPrev) { if (arcBmpA != null) arcBmpA.Dispose(); arcBmpA = nb; arcKeyA = key; }
+                    else { if (arcBmpB != null) arcBmpB.Dispose(); arcBmpB = nb; arcKeyB = key; }
+                    bmp = nb;
+                }
+            }
+            hh = bmp.Height;
+            // 轮盘：中间行最前，上下句等比缩小并向中间靠（弧线上的上下刻度）
+            float rollF = Math.Min(1f, Math.Max(0f, arcPct / 100f));
+            float sc = 1f - 0.18f * rollF;
+            float offX = 0f;   // 鼓面投影不做水平位移，只做远近缩放
+            int bx = (int)Math.Round(alignRight ? right - arcTw : alignLeft);
+            float by = y + (rowH - hh) / 2f;
+            float kx0 = bx + bmp.Width / 2f, ky0 = by + bmp.Height / 2f;
+            var st0 = g.Save();
+            g.TranslateTransform(kx0 + offX, ky0);
+            g.ScaleTransform(sc, sc * yScale);   // 鼓面纵向压缩由调用方按 cos(弧角) 给
+            g.TranslateTransform(-kx0, -ky0);
+            g.DrawImage(bmp, bx, by);
+            g.Restore(st0);
+            rects.Add(new RectangleF(kx0 - bmp.Width * sc / 2f + offX, ky0 - bmp.Height * sc / 2f, bmp.Width * sc, bmp.Height * sc));
+            cols.Add(c);
+        }
+    }
+    // 行缓存：同一行文字（含描边）只画一次，之后整块贴图。
+    // 之前每次 Render 都要对每行做 8 次 DrawString 描边，滚动/换句时每帧重来，4K 字号下每帧要十几毫秒
+    static readonly Dictionary<string, Bitmap[]> rowCache = new Dictionary<string, Bitmap[]>();
+
+    // 两个颜色按进度混，用来做「本句↔上下句」之间的连续过渡
+    static Color Mix2(Color a, Color b, float t)
+    {
+        if (t <= 0f) return a;
+        if (t >= 1f) return b;
+        return Color.FromArgb((int)(a.A + (b.A - a.A) * t), (int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+    }
+    void RowR(Graphics g, Graphics go, string text, float sizePx, FontStyle st, Color c,
+              float y, float rowH, float rowW, float right,
+              List<RectangleF> rects, List<Color> cols, float minScale = 1f, float yScale = 1f)
+    {
+        rowCalls++;
         if (text == null || text.Length == 0) return;
         float sz = sizePx;
         string t = Fit(g, ref sz, text, rowW, st, minScale);
         if (t.Length == 0) return;
-        using (var f = new Font("Microsoft YaHei UI", sz, st, GraphicsUnit.Pixel))
-        using (var b = new SolidBrush(Color.White))
-        using (var sf = new StringFormat
+        float ring = Style.EnRing(Style.EnOutMusic, Style.OutMusic);
+        int pad = (int)Math.Ceiling(Math.Max(0f, ring)) + 2;
+        float hh, tw;
+            var f = GetFont(sz, st);
         {
-            Alignment = StringAlignment.Near,
-            LineAlignment = StringAlignment.Center,
-            FormatFlags = StringFormatFlags.NoWrap
-        })
-        {
-            float tw = Math.Min(rowW, g.MeasureString(t, f).Width);
-            float hh = f.GetHeight(g);
+            hh = f.GetHeight(g);
+            tw = Math.Min(rowW, g.MeasureString(t, f).Width);
+            string key = t + "|" + ((int)sz) + "|" + (int)st + "|" + ((int)(ring * 10));
+            Bitmap[] pair = null;
+            lock (rowCache) { rowCache.TryGetValue(key, out pair); }
+            if (pair == null)
+            {
+                var nf = new Bitmap(Math.Max(8, (int)Math.Ceiling(tw) + pad * 2), Math.Max(8, (int)Math.Ceiling(hh) + pad * 2), PixelFormat.Format32bppArgb);
+                var no = new Bitmap(nf.Width, nf.Height, PixelFormat.Format32bppArgb);
+                using (var gf = Graphics.FromImage(nf))
+                using (var goo = Graphics.FromImage(no))
+                using (var b2 = new SolidBrush(Color.White))
+                using (var sf2 = new StringFormat
+                {
+                    Alignment = StringAlignment.Near,
+                    LineAlignment = StringAlignment.Center,
+                    FormatFlags = StringFormatFlags.NoWrap
+                })
+                {
+                    gf.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                    goo.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                    var rr = new RectangleF(pad, pad, tw + 1, hh);
+                    gf.DrawString(t, f, b2, rr, sf2);
+                    if (ring > 0f)
+                    {
+                        int n = ring < 1.5f ? 8 : (ring < 3f ? 12 : 20);
+                        for (int i = 0; i < n; i++)
+                        {
+                            double a = Math.PI * 2 * i / n;
+                            float dx = (float)(Math.Cos(a) * ring), dy = (float)(Math.Sin(a) * ring);
+                            goo.DrawString(t, f, b2, new RectangleF(rr.X + dx, rr.Y + dy, rr.Width, rr.Height), sf2);
+                        }
+                    }
+                }
+                pair = new Bitmap[] { nf, no };
+                lock (rowCache)
+                {
+                    if (rowCache.Count > 96)
+                    {
+                        foreach (var kv in rowCache) { try { kv.Value[0].Dispose(); kv.Value[1].Dispose(); } catch { } }
+                        rowCache.Clear();
+                    }
+                    rowCache[key] = pair;
+                }
+            }
             float x = alignRight ? right - tw : alignLeft;
-            var r = new RectangleF(x, y + (rowH - hh) / 2, tw + 1, hh);
-            Hud.DrawMasked(g, go, t, f, r, sf, b, Style.EnRing(Style.EnOutMusic, Style.OutMusic));
-            rects.Add(r);
+            float by = y + (rowH - hh) / 2f;
+            float dh = pair[0].Height * yScale;
+            float dby = by - pad + (pair[0].Height - dh) / 2f;
+            var dst = new RectangleF(x - pad, dby, pair[0].Width, dh);
+            g.DrawImage(pair[0], dst);
+            if (ring > 0f) go.DrawImage(pair[1], dst);
+            rects.Add(new RectangleF(x, by + hh * (1f - yScale) / 2f, tw + 1, hh * yScale));
             cols.Add(c);
         }
     }
-
     // 单行自适应：不缩字号、也不加省略号——放不下就直接按字切（标题/歌手允许小幅缩到 minScale）
+    // 字体对象池：以前每帧每行都 new Font 一次，GDI 字体对象的创建/销毁本身要几十微秒
+    static readonly Dictionary<string, Font> fontPool = new Dictionary<string, Font>();
+    static Font GetFont(float sz, FontStyle st)
+    {
+        int q = Math.Max(4, (int)Math.Round(sz * 4f));   // 0.25px 粒度，避免浮点抖动把池撑爆
+        string k = q + "|" + (int)st;
+        lock (fontPool)
+        {
+            Font f;
+            if (fontPool.TryGetValue(k, out f)) return f;
+            f = new Font("Microsoft YaHei UI", q / 4f, st, GraphicsUnit.Pixel);
+            fontPool[k] = f;
+            return f;
+        }
+    }
+
+    // Fit 结果缓存：MeasureString 是 draw 里最贵的一环，缩字号最多循环 26 次、
+    // 放不下还要逐字回退，一次长句能测几十遍。同一句 + 同一宽度 + 同一字号的结果是固定的，
+    // 算一次就够，后面每帧直接取。
+    static long fitHit, fitMiss, rowCalls;
+    static readonly Dictionary<string, string> fitText = new Dictionary<string, string>();
+    static readonly Dictionary<string, float> fitSize = new Dictionary<string, float>();
+
     static string Fit(Graphics g, ref float size, string s, float maxW, FontStyle st, float minScale = 1f)
+    {
+        string ck = s + "|" + (int)Math.Round(size * 4) + "|" + (int)maxW + "|" + (int)st + "|" + (int)(minScale * 100);
+        lock (fitText)
+        {
+            string hit;
+            if (fitText.TryGetValue(ck, out hit)) { fitHit++; size = fitSize[ck]; return hit; }
+        }
+        fitMiss++;
+        float sz = size;
+        string r = FitCore(g, ref sz, s, maxW, st, minScale);
+        size = sz;
+        lock (fitText)
+        {
+            if (fitText.Count > 512) { fitText.Clear(); fitSize.Clear(); }
+            fitText[ck] = r; fitSize[ck] = sz;
+        }
+        return r;
+    }
+
+    static string FitCore(Graphics g, ref float size, string s, float maxW, FontStyle st, float minScale)
     {
         float sz = size;
         if (minScale < 1f)
         {
             for (int i = 0; i < 26 && sz > size * minScale; i++)
             {
-                using (var f = new Font("Microsoft YaHei UI", sz, st, GraphicsUnit.Pixel))
-                    if (g.MeasureString(s, f).Width <= maxW) { size = sz; return s; }
+                if (g.MeasureString(s, GetFont(sz, st)).Width <= maxW) { size = sz; return s; }
                 sz *= 0.94f;
             }
             if (sz < size * minScale) sz = size * minScale;
             size = sz;
         }
-        using (var f2 = new Font("Microsoft YaHei UI", sz, st, GraphicsUnit.Pixel))
         {
+            var f2 = GetFont(sz, st);
             if (g.MeasureString(s, f2).Width <= maxW) { size = sz; return s; }
             string t = s;
             while (t.Length > 1 && g.MeasureString(t, f2).Width > maxW)
@@ -6693,51 +8736,65 @@ class MusicHud : Form
         }
     }
 
+    // DIB 复用：以前每帧都新建一张 4MB 的 DIB、逐行 CopyMemory、再删掉，
+    // 那段固定开销就是那十几毫秒的大半。尺寸不变就一直用同一张，并且整块一次拷完。
+    static IntPtr dibDc, dibObj, dibOld, dibBits;
+    static int dibW, dibH;
+
     void Apply(Bitmap bmp)
     {
         int baseW = bmp.Width, baseH = bmp.Height;
         bool owned;
         bmp = Hud.LayoutBitmap(bmp, LAYOUT_KEY, Hud.LayoutEdit, out owned);
         int w = bmp.Width, h = bmp.Height;
-        var bmi = new Win32.BITMAPINFO();
-        bmi.bmiHeader.biSize = Marshal.SizeOf(typeof(Win32.BITMAPINFOHEADER));
-        bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = 0;
 
         IntPtr screenDc = Win32.GetDC(IntPtr.Zero);
-        IntPtr memDc = Win32.CreateCompatibleDC(screenDc);
-        IntPtr bits;
-        IntPtr hDib = Win32.CreateDIBSection(memDc, ref bmi, 0, out bits, IntPtr.Zero, 0);
-        if (hDib == IntPtr.Zero)
+        if (dibDc == IntPtr.Zero || dibW != w || dibH != h)
         {
-            Win32.DeleteDC(memDc);
+            if (dibObj != IntPtr.Zero)
+            {
+                Win32.SelectObject(dibDc, dibOld);
+                Win32.DeleteObject(dibObj);
+                Win32.DeleteDC(dibDc);
+                dibObj = IntPtr.Zero; dibDc = IntPtr.Zero;
+            }
+            var bmi = new Win32.BITMAPINFO();
+            bmi.bmiHeader.biSize = Marshal.SizeOf(typeof(Win32.BITMAPINFOHEADER));
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = 0;
+            dibDc = Win32.CreateCompatibleDC(screenDc);
+            dibObj = Win32.CreateDIBSection(dibDc, ref bmi, 0, out dibBits, IntPtr.Zero, 0);
+            if (dibObj != IntPtr.Zero) dibOld = Win32.SelectObject(dibDc, dibObj);
+            dibW = w; dibH = h;
+        }
+        if (dibObj == IntPtr.Zero)
+        {
             Win32.ReleaseDC(IntPtr.Zero, screenDc);
             if (owned) bmp.Dispose();
             return;
         }
-        IntPtr old = Win32.SelectObject(memDc, hDib);
         try
         {
             var rc = new Rectangle(0, 0, w, h);
             var data = bmp.LockBits(rc, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
-                for (int y = 0; y < h; y++)
-                    Win32.CopyMemory(bits + y * w * 4, data.Scan0 + y * data.Stride, (IntPtr)(w * 4));
+                if (data.Stride == w * 4)
+                    Win32.CopyMemory(dibBits, data.Scan0, (IntPtr)(w * 4 * h));
+                else
+                    for (int y = 0; y < h; y++)
+                        Win32.CopyMemory(dibBits + y * w * 4, data.Scan0 + y * data.Stride, (IntPtr)(w * 4));
             }
             finally { bmp.UnlockBits(data); }
 
             var size = new Win32.SIZE(w, h);
             var src = new Win32.POINT(0, 0);
             var pos = Hud.LayoutDestFor(LAYOUT_KEY, baseW, baseH, w, h, logSet ? logL : Left, logSet ? logT : Top);
-            // 夹边只认 LayoutDestFor 那一条（至少留 60px 在屏内）。
-            // 这里以前还额外夹成「整块必须在屏内」，和 ApplyStyle 的算法不一致：
-            // 自定义位置把中心放在贴边处时，一边算出 -52、一边夹成 0，屏上就是每重排一次抖一下。
-            // 顺手把 WinForms 缓存的 Left/Top 跟实际位置对齐：窗口被隐藏再 Show() 时
-            // WinForms 会按缓存把窗口挪回去，缓存不对就会看到面板先跳到别处再回来。
+            if (Hud.LayoutEdit && dragMove)
+                pos = new Point(appliedLeft, appliedTop);
             try
             {
                 if (Left != pos.X + Style.OffXFor(LAYOUT_KEY) || Top != pos.Y + Style.OffYFor(LAYOUT_KEY))
@@ -6749,13 +8806,13 @@ class MusicHud : Form
 
             var dst = new Win32.POINT(pos.X + Style.OffXFor(LAYOUT_KEY), pos.Y + Style.OffYFor(LAYOUT_KEY));
             var blend = new Win32.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = (byte)(255 * Style.ClampAlpha(AlphaPct) / 100), AlphaFormat = 1 };
-            Win32.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
+            Win32.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, dibDc, ref src, 0, ref blend, 2);
+            {
+                int tk = Environment.TickCount;
+            }
         }
         finally
         {
-            Win32.SelectObject(memDc, old);
-            Win32.DeleteObject(hDib);
-            Win32.DeleteDC(memDc);
             Win32.ReleaseDC(IntPtr.Zero, screenDc);
             if (owned) bmp.Dispose();
         }
@@ -6772,51 +8829,52 @@ class SettingsForm : Form
     Button enColRadio, enColPlate, enColExtra, enColLane, enColMusic;
     NumericUpDown enAlphaRadio, enAlphaPlate, enAlphaExtra, enAlphaLane, enAlphaMusic;
     Button subColor, musColor, musColor2, musColor3;
-    CheckBox subPosB, subPosT;
-    string subPosVal = "bottom";
-    CheckBox musOn, musEn, musEnScroll, autoGame, capOn, exitWithGame, runStartup, policeOn, autoScale, checkLibs;
+    CheckBox subSideL, subSideR, npcSideL2, npcSideR2;
+    CheckBox musOn, musEn, musEnScroll, musFixBox, musOwn, autoGame, capOn, exitWithGame, runStartup, policeOn, checkLibs;
     CheckBox hideEnCb;
     RadioButton stepR025, stepR05, stepR10;
     RadioButton npcGainA, npcGainB, npcGainC;   // 路人识别强度：宽松 / 标准 / 严格
-    TextBox npcLockKeyBox;                       // 锁定说话人的热键
-    Label stepHint;
-        CheckBox policeExtra, polCapOn, polStatusOn;
+    TextBox focusKeyBox;                         // 方位聚焦键（步行）
+    TextBox focusCarBox;                         // 方位聚焦键（车上）
+
+    void SetFocusKeyVal(int idx, string val, TextBox box)
+    {
+        if (idx == 0) Style.FocusKey = val; else Style.FocusKeyCar = val;
+        box.Text = val;
+        Hud.Log("focus key " + (idx == 0 ? "walk" : "car") + " -> " + val);
+        try { if (Hud.ReloadNpcLockKey != null) Hud.ReloadNpcLockKey(); } catch { }
+    }
+        CheckBox policeExtra, polCapOn, polStatusOn, polCapSplitCk;
     Button policeCapBtn;
         Button policeAdjBtn;
     CheckBox hookCmd;
-    Label hookHint;
     CheckBox brRadio, brNpc, brPolice, brMusic;
-    CheckBox downmixCb;
-    NumericUpDown outRadio, outNpc, outPolice, outMusic;
+        NumericUpDown outRadio, outNpc, outPolice, outMusic;
     NumericUpDown policeSize;
-    CheckBox polSideL, polSideR; string polSideVal = "left";
-    TrackBar subShiftX, subShiftY, polShiftX, polShiftY;
+    CheckBox polSideL, polSideR, polSideC; string polSideVal = "left";
+    CheckBox polCardAlignL, polCardAlignC, polCardAlignR; string polCardAlignVal = "left"; NumericUpDown polCardW;
+    TrackBar npcAlphaBar2;                            // 路人车道的透明度（左右/上下改由布局模式拖）
     TrackBar subAlphaBar, polAlphaBar, musAlphaBar, musPrevAlphaBar, musTitleAlphaBar;
-    Label subAlphaVal, polAlphaVal, musAlphaVal, musPrevAlphaVal, musTitleAlphaVal;
+    Label subAlphaVal, npcAlphaVal2, polAlphaVal, musAlphaVal, musPrevAlphaVal, musTitleAlphaVal;
     GroupBox gsBox, gmBox, gseBox, gpBox, gbBox, gdBox;
     List<CheckBox> dispBtns;          // 显示：跟随游戏 / 主屏 / 屏 1..N
     List<string> dispModes;
-    Panel subShiftPanel, polShiftPanel, musPosPanel, enPanel;
+    Panel musPosPanel, enPanel;
     Button enToggle;
     bool enOpen;      // 英文字号那一组是否展开（默认收起）
     Label enHintLbl;
-    Button subPosBtn, polPosBtn, musPosBtn, resetBtn, closeBtn, moreBtn, quitBtn;
-    CheckBox subSideL, subSideR;
+    Button musPosBtn, resetBtn, closeBtn, moreBtn, quitBtn;
     Label tipLbl;
     ToolTip tipStartup;
-    Label startupHint;
-    Label brHint;
     Button brApply;
     float uiScale = 1f;
     bool subPosOpen, polPosOpen, musPosOpen;
-    int subTarget = 0;   // 位置微调面板现在调谁：0 = 电台主条，1 = 路人车道
-    CheckBox tgtRadio, tgtNpc;
     CheckBox preRadioCk, preNpcCk;   // 主条 / 路人各自的「显示前缀」
     CheckBox npcTagCk, npcTagLtr, npcTagNum;   // 路人编号：开关 + 字母/数字
-    Label subShiftXVal, subShiftYVal, polShiftXVal, polShiftYVal;
+
     CheckBox musSideL, musSideR; string musSideVal = "right";
-    TrackBar musWidthBar, musTopBar;
-    Label musWidthVal, musTopVal;
+    TrackBar musWidthBar, musTopBar, musGapBar, musArcBar;
+    Label musWidthVal, musTopVal, musGapVal, musArcVal;
     Color subCol = Color.White, musCol = Color.White, musCol2 = Color.White, musCol3 = Color.White;
     bool loading, applying;
 
@@ -6849,19 +8907,8 @@ class SettingsForm : Form
         gsBox = gs;
         capOn = new CheckBox { Text = "显示字幕（Shift+F7 也可以切）", Left = 18, Top = 24, Width = 320, Height = 26, Checked = Style.CaptionsOn };
         gs.Controls.Add(capOn);
-        // 位置微调调谁：电台 / 路人，两套高低和透明度各自独立
-        tgtRadio = new CheckBox
-        {
-            Text = "调主条", Left = 18, Top = 8, Width = 104, Height = 26,
-            Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = true
-        };
-        tgtNpc = new CheckBox
-        {
-            Text = "调路人", Left = 128, Top = 8, Width = 104, Height = 26,
-            Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = false
-        };
-        tgtRadio.Click += (s2, e) => { subTarget = 0; tgtRadio.Checked = true; tgtNpc.Checked = false; LoadSubSliders(); };
-        tgtNpc.Click += (s2, e) => { subTarget = 1; tgtNpc.Checked = true; tgtRadio.Checked = false; LoadSubSliders(); };
+        // 电台主条和路人车道不再共用一套「先选调谁、再拖滑块」的开关：
+        // 位置、贴边、微调各自排一行，屏上在动哪一条一眼就能看出来
         gs.Controls.Add(Lbl("字号", 18, 60, 52));
         subSize = new NumericUpDown { Left = 76, Top = 58, Width = 90, Minimum = 10, Maximum = 96, Value = Style.SubSize };
         gs.Controls.Add(subSize);
@@ -6888,50 +8935,83 @@ class SettingsForm : Form
         };
         outNpc.ValueChanged += (s2, e) => { if (!loading) Apply(); };
         gs.Controls.Add(outNpc);
-        gs.Controls.Add(Lbl("位置", 18, 96, 52));
-        subPosVal = Style.SubPos == "top" ? "top" : "bottom";
-        subPosB = new CheckBox
-        {
-            Text = "底部", Left = 76, Top = 94, Width = 62, Height = 26,
-            Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
-            Checked = subPosVal == "bottom"
-        };
-        subPosT = new CheckBox
-        {
-            Text = "顶部", Left = 144, Top = 94, Width = 62, Height = 26,
-            Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
-            Checked = subPosVal == "top"
-        };
-        subPosB.Click += (s2, e) =>
-        {
-            subPosVal = "bottom"; subPosB.Checked = true; subPosT.Checked = false; Apply();
-        };
-        subPosT.Click += (s2, e) =>
-        {
-            subPosVal = "top"; subPosT.Checked = true; subPosB.Checked = false; Apply();
-        };
-        gs.Controls.Add(subPosB);
-        gs.Controls.Add(subPosT);
+        // 左右对齐：电台一条、路人一条，各点各的。上下位置一律在布局模式（Shift+F5）里拖
+        var tipSubSide = new ToolTip();
 
-        // 横向锚点：两个按钮二选一，再点一次取消回居中
+        gs.Controls.Add(Lbl("电台", 18, 96, 40));
         subSideL = new CheckBox
         {
-            Text = "贴左", Left = 212, Top = 94, Width = 62, Height = 26,
+            Text = "左对齐", Left = 66, Top = 94, Width = 64, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = Style.SubSide == "left"
         };
+
         subSideR = new CheckBox
         {
-            Text = "贴右", Left = 280, Top = 94, Width = 62, Height = 26,
+            Text = "右对齐", Left = 134, Top = 94, Width = 64, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = Style.SubSide == "right"
         };
-        gs.Controls.Add(subSideL);
-        gs.Controls.Add(subSideR);
+        subSideL.Click += (s2, e) => { subSideL.Checked = true; subSideR.Checked = false; Apply(); };
+        subSideR.Click += (s2, e) => { subSideR.Checked = true; subSideL.Checked = false; Apply(); };
+        gs.Controls.Add(subSideL); gs.Controls.Add(subSideR);
 
-        subPosBtn = new Button { Text = "字幕微调 ▾", Left = 396, Top = 92, Width = 118, Height = 26 };
-        subPosBtn.Click += (s2, e) => { subPosOpen = !subPosOpen; if (subPosOpen) { polPosOpen = false; musPosOpen = false; Hud.PreviewMusic(false); } LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
-        gs.Controls.Add(subPosBtn);
+        // 透明度直接摆在对应那一行，不用展开「字幕微调」去找
+        gs.Controls.Add(Lbl("电台透明度", 204, 94, 76));
+        subAlphaBar = new TrackBar
+        {
+            Left = 284, Top = 90, Width = 198, Height = 32,
+            Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.SubAlpha)
+        };
+        subAlphaBar.ValueChanged += (s2, e) => { if (!loading) ApplyScope("main"); if (subAlphaVal != null) subAlphaVal.Text = Style.ClampAlpha(subAlphaBar.Value) + "%"; };
+        gs.Controls.Add(subAlphaBar);
+        subAlphaVal = new Label { Left = 488, Top = 96, Width = 56, Text = Style.ClampAlpha(Style.SubAlpha) + "%", AutoSize = false };
+        gs.Controls.Add(subAlphaVal);
+
+        gs.Controls.Add(Lbl("路人", 18, 128, 40));
+        npcSideL2 = new CheckBox
+        {
+            Text = "左对齐", Left = 66, Top = 126, Width = 64, Height = 26,
+            Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
+            Checked = Style.NpcSide == "left"
+        };
+        npcSideR2 = new CheckBox
+        {
+            Text = "右对齐", Left = 134, Top = 126, Width = 64, Height = 26,
+            Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
+            Checked = Style.NpcSide == "right"
+        };
+        npcSideL2.Click += (s2, e) => { npcSideL2.Checked = true; npcSideR2.Checked = false; Apply(); };
+        npcSideR2.Click += (s2, e) => { npcSideR2.Checked = true; npcSideL2.Checked = false; Apply(); };
+        gs.Controls.Add(npcSideL2); gs.Controls.Add(npcSideR2);
+
+        gs.Controls.Add(Lbl("路人透明度", 204, 126, 76));
+        npcAlphaBar2 = new TrackBar
+        {
+            Left = 284, Top = 122, Width = 198, Height = 32,
+            Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.NpcAlpha)
+        };
+        npcAlphaBar2.ValueChanged += (s2, e) =>
+        {
+            if (!loading) Style.NpcAlpha = Style.ClampAlpha(npcAlphaBar2.Value);
+            if (npcAlphaVal2 != null) npcAlphaVal2.Text = Style.ClampAlpha(npcAlphaBar2.Value) + "%";
+            ApplyScope("npc");
+        };
+        gs.Controls.Add(npcAlphaBar2);
+        npcAlphaVal2 = new Label { Left = 488, Top = 128, Width = 56, Text = Style.ClampAlpha(Style.NpcAlpha) + "%", AutoSize = false };
+        gs.Controls.Add(npcAlphaVal2);
+
+        // 双击复位会把字幕带回这里选的那一边，先讲清楚，免得以为程序乱跳
+        tipSubSide.SetToolTip(subSideL, "这两句都靠屏幕左边。\n布局模式（Shift+F5）里双击字幕条 = 切到另一边，高度保留不动。");
+        tipSubSide.SetToolTip(subSideR, "这两句都靠屏幕右边。");
+        tipSubSide.SetToolTip(npcSideL2, "路人车道靠屏幕左边，和电台那条互不影响。");
+        tipSubSide.SetToolTip(npcSideR2, "路人车道靠屏幕右边，和电台那条互不影响。");
+        tipSubSide.SetToolTip(subAlphaBar, "电台主条整体淡一点，0% = 完全看不见。只重画这一条，不卡。");
+        tipSubSide.SetToolTip(npcAlphaBar2, "路人车道整体淡一点，和电台那条各调各的。");
+
+        // 位置完全交给布局模式：这里不再放「字幕微调」（左右/上下偏移），少一层折叠
 
         // 多路同时显示已固定开启（电台走主条，路人/电话另开一条贴在它上面，互不顶掉）
 
@@ -6941,7 +9021,7 @@ class SettingsForm : Form
         hideEnCb = new CheckBox
         {
             Text = "字幕带英文",
-            Left = 430, Top = 126, Width = 136, Height = 26,
+            Left = 430, Top = 158, Width = 136, Height = 26,
             Checked = !Style.HideEn
         };
         hideEnCb.Click += (s2, e) =>
@@ -6953,17 +9033,17 @@ class SettingsForm : Form
             Apply();
         };
 
+        // 这个勾挂在下面「英文字幕」的展开面板里（enPanel），这里只统一文案，不重复 Add
         hideEnCb.Text = "字幕和歌词都显示英文（Shift+F11）";
-        hideEnCb.Left = 18; hideEnCb.Top = 74; hideEnCb.Width = 300;
         tipEn.SetToolTip(hideEnCb, "Shift+F11 也能切。勾掉就不画英文行；五种字幕的英文字号在下面各自调。");
 
         // 一键演示：把所有字幕条同时放出来 8 秒，看彼此会不会压
-        var demoBtn = new Button { Text = "多路字幕演示（Shift+F6）", Left = 18, Top = 124, Width = 180, Height = 26 };
+        var demoBtn = new Button { Text = "多路演示（F6）", Left = 18, Top = 182, Width = 120, Height = 26 };
         demoBtn.Click += (s2, e) => { try { Style.CaptionsOn = true; Style.Raise(); Hud.FirePreviewAll(); } catch { } };
         gs.Controls.Add(demoBtn);
 
         // 自由布局：每条字幕条单独拖位置 / 缩放，拖完自动记住（和 Shift+F5 等价）
-        var layoutBtn = new Button { Text = "自由布局（Shift+F5）", Left = 204, Top = 124, Width = 162, Height = 26 };
+        var layoutBtn = new Button { Text = "自由布局（F5）", Left = 146, Top = 182, Width = 130, Height = 26 };
         layoutBtn.Click += (s2, e) => { try { Hud.ToggleLayout(); } catch { } };
         gs.Controls.Add(layoutBtn);
         var tipLayout = new ToolTip();
@@ -6995,18 +9075,18 @@ class SettingsForm : Form
 
         npcTagCk = new CheckBox
         {
-            Text = "路人带编号", Left = 326, Top = 150, Width = 96, Height = 26,
+            Text = "路人带编号", Left = 326, Top = 182, Width = 96, Height = 26,
             Checked = Style.NpcTagOn
         };
         npcTagLtr = new CheckBox
         {
-            Text = "字母", Left = 424, Top = 150, Width = 50, Height = 26,
+            Text = "字母", Left = 424, Top = 182, Width = 50, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = Style.NpcTagStyle == 0
         };
         npcTagNum = new CheckBox
         {
-            Text = "数字", Left = 476, Top = 150, Width = 50, Height = 26,
+            Text = "数字", Left = 476, Top = 182, Width = 50, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = Style.NpcTagStyle == 1
         };
@@ -7020,51 +9100,32 @@ class SettingsForm : Form
         gs.Controls.Add(npcTagLtr);
         gs.Controls.Add(npcTagNum);
 
-        subShiftPanel = new Panel { Left = 0, Top = 184, Width = 566, Height = 148, Visible = false };
-        subShiftPanel.Controls.Add(Lbl("左右", 18, 46, 52));
-        subShiftX = new TrackBar
-        {
-            Left = 76, Top = 42, Width = 400, Height = 32,
-            Minimum = -100, Maximum = 100, TickStyle = TickStyle.None,
-            SmallChange = 1, LargeChange = 5, Value = Math.Max(-100, Math.Min(100, Style.SubShiftX))
-        };
-        subShiftPanel.Controls.Add(subShiftX);
-        subShiftXVal = new Label { Left = 484, Top = 46, Width = 96, Text = ShiftWordX(Style.SubShiftX), AutoSize = false };
-        subShiftPanel.Controls.Add(subShiftXVal);
+        // 前缀行右边本来想写一句「编号长什么样」，但「路人显示前缀」这个勾是自适应的，
+        // 字体放大后会往右吃掉这段空白，写上去反而被压掉半个字，所以这行只留勾，说明放 tooltip
 
-        subShiftPanel.Controls.Add(Lbl("上下", 18, 80, 52));
-        subShiftY = new TrackBar
+        // 布局模式怎么用原来只藏在按钮 tooltip 里，直接写在面板底部
+        var gsHint = new Label
         {
-            Left = 76, Top = 76, Width = 400, Height = 32,
-            Minimum = -100, Maximum = 100, TickStyle = TickStyle.None,
-            SmallChange = 1, LargeChange = 5, Value = Math.Max(-100, Math.Min(100, Style.SubShiftY))
+            Left = 18, Top = 212, Width = 540, Height = 20, AutoSize = false,
+            ForeColor = SystemColors.GrayText,
+            Text = "位置在 Shift+F5 里拖：左键挪、右键上下拖 / 滚轮缩放、双击复位，松手即存"
         };
-        subShiftPanel.Controls.Add(subShiftY);
-        subShiftYVal = new Label { Left = 484, Top = 80, Width = 96, Text = ShiftWordY(Style.SubShiftY), AutoSize = false };
-        subShiftPanel.Controls.Add(subShiftYVal);
+        gs.Controls.Add(gsHint);
 
-        // 不透明度：整条主字幕（电台/路人车道）一起淡，往左拖＝更透
-        subShiftPanel.Controls.Add(Lbl("透明", 18, 114, 52));
-        subAlphaBar = new TrackBar
-        {
-            Left = 76, Top = 110, Width = 400, Height = 32,
-            Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
-            SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.SubAlpha)
-        };
-        subAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
-        subShiftPanel.Controls.Add(subAlphaBar);
-        subAlphaVal = new Label { Left = 484, Top = 114, Width = 96, Text = Style.ClampAlpha(Style.SubAlpha) + "%", AutoSize = false };
-        subShiftPanel.Controls.Add(subAlphaVal);
-        subShiftPanel.Controls.Add(tgtRadio);   // 面板建好后再挂，之前在建面板前加会 NRE
-        subShiftPanel.Controls.Add(tgtNpc);
-        gs.Controls.Add(subShiftPanel);
         Controls.Add(gs);
 
-        var gm = new GroupBox { Text = "歌词", Left = 14, Top = 156, Width = 572, Height = 136 };
+        var gm = new GroupBox { Text = "歌词", Left = 14, Top = 156, Width = 572, Height = 162 };
         gmBox = gm;
-        musOn = new CheckBox { Text = "显示歌词（Shift+F9 也可以切）", Left = 18, Top = 24, Width = 320, Height = 26, Checked = Style.MusicOn };
+        var tipMus = new ToolTip { AutoPopDelay = 15000, InitialDelay = 250, ReshowDelay = 120 };
+        musOn = new CheckBox { Text = "显示歌词", Left = 18, Top = 24, Width = 110, Height = 26, Checked = Style.MusicOn };
+        tipMus.SetToolTip(musOn, "关掉就不出歌词面板，引擎照样在认歌。热键 Shift+F9 也可以切。");
         gm.Controls.Add(musOn);
-        musEn = new CheckBox { Text = "歌词带英文（Shift+F11）", Left = 348, Top = 24, Width = 210, Height = 26, Checked = Style.MusicEn };
+        musEn = new CheckBox { Text = "带英文", Left = 136, Top = 24, Width = 96, Height = 26, Checked = Style.MusicEn };
+        tipMus.SetToolTip(musEn, "歌词里同时显示英文原句。热键 Shift+F11。");
+        gm.Controls.Add(musEn);
+        musOwn = new CheckBox { Text = "只显示自己放的", Left = 240, Top = 24, Width = 180, Height = 26, Checked = Style.MusicOwnOnly };
+        tipMus.SetToolTip(musOwn, "只出玩家车里电台放的音乐。街上店铺、别人车里放的歌不出歌词。\r\n判据和上游 2.2.5.2 一样：左右声道电平差超过 8 dB 就当真不是自己放的（自己放的是平衡的立体声直通）。\r\n上车后要等一秒多才恢复，属正常。正常听歌有漏显示就关掉这个开关。");
+        gm.Controls.Add(musOwn);
         gm.Controls.Add(Lbl("字号", 18, 60, 52));
         musSize = new NumericUpDown { Left = 76, Top = 58, Width = 90, Minimum = 10, Maximum = 96, Value = Style.MusicSize };
         gm.Controls.Add(musSize);
@@ -7083,6 +9144,18 @@ class SettingsForm : Form
         // 歌词描边（屏幕像素，0 = 不描）
         musEnScroll = new CheckBox { Text = "英文长句横向滚动（所有英文行）", Left = 400, Top = 94, Width = 226, Height = 26, Checked = Style.MusicEnScroll };
         musEnScroll.CheckedChanged += (s2, e) => { if (!loading) Apply(); };
+        // 固定框：这一格高度不随句子长短变，长中文句按时间轴分页
+        musFixBox = new CheckBox { Text = "歌词固定框（长句自动分页）", Left = 18, Top = 122, Width = 268, Height = 26, Checked = Style.MusicFixedBox };
+        musFixBox.CheckedChanged += (s2, e) => { if (!loading) Apply(); };
+        var tipFixBox = new ToolTip();
+        tipFixBox.SetToolTip(musFixBox, "开启后歌词这一格高度固定（默认 2 行），长中文句放不下就按时间轴自动分页，面板不会一句高一句低。\n关闭 = 老行为：最多折 3 行，面板高度跟着句子变。");
+        gm.Controls.Add(musFixBox);
+        // 这一行右边原来空着，把「固定框到底改了什么」写在表面
+        gm.Controls.Add(new Label
+        {
+            Left = 300, Top = 124, Width = 254, Height = 24, AutoSize = false,
+            ForeColor = SystemColors.GrayText, Text = "高度钉死，长句按时间轴翻页"
+        });
         gm.Controls.Add(Lbl("描边", 302, 96, 34));
         outMusic = new NumericUpDown
         {
@@ -7108,14 +9181,20 @@ class SettingsForm : Form
         };
         musSideL.Click += (s2, e) => { musSideVal = "left"; musSideL.Checked = true; musSideR.Checked = false; Style.ClearFree("music"); Apply(); };
         musSideR.Click += (s2, e) => { musSideVal = "right"; musSideR.Checked = true; musSideL.Checked = false; Style.ClearFree("music"); Apply(); };
+        // 布局模式里双击歌词面板 = 清掉位置记忆、回默认贴边，用户容易被吓一跳，这里先讲清楚
+        var tipMusSide = new ToolTip();
+        tipMusSide.SetToolTip(musSideL, "歌词贴屏幕左边。\n布局模式（Shift+F5）里双击歌词面板 = 切到另一边，高度保留不动。");
+        tipMusSide.SetToolTip(musSideR, "歌词贴屏幕右边。\n布局模式（Shift+F5）里双击歌词面板 = 切到另一边，高度保留不动。");
         gm.Controls.Add(musSideL);
         gm.Controls.Add(musSideR);
 
-        musPosBtn = new Button { Text = "歌词微调 ▾", Left = 396, Top = 92, Width = 118, Height = 26 };
-        musPosBtn.Click += (s2, e) => { musPosOpen = !musPosOpen; if (musPosOpen) { subPosOpen = false; polPosOpen = false; Hud.PreviewAdjust(false, false); } LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); Hud.PreviewMusic(musPosOpen); };
+        musPosBtn = new Button { Text = "歌词微调…", Left = 396, Top = 92, Width = 118, Height = 26 };
+        // 走「警用字幕调整」那套模态弹窗：七条滑块塞在面板里会把设置窗拉很长
+        musPosBtn.Click += (s2, e) => { OpenMusicAdjust(); };
+        tipMusSide.SetToolTip(musPosBtn, "Shift+F5 进布局模式可以自由拖歌词面板；\n双击它 = 清掉手动位置，回到上面选的贴左/贴右。");
         gm.Controls.Add(musPosBtn);
 
-        musPosPanel = new Panel { Left = 0, Top = 120, Width = 566, Height = 182, Visible = false };
+        musPosPanel = new Panel { Left = 0, Top = 0, Width = 566, Height = 250, Visible = true, AutoScroll = true };
         // 宽度：滑块左边窄、右边宽，数值实时跟在右边
         musPosPanel.Controls.Add(Lbl("宽度", 18, 12, 52));
         musWidthBar = new TrackBar
@@ -7141,45 +9220,88 @@ class SettingsForm : Form
         musPosPanel.Controls.Add(musTopVal);
 
         // 不透明度分三层：正在唱的那句、上/下句、歌名+歌手，各一条
-        musPosPanel.Controls.Add(Lbl("本句", 18, 80, 52));
+        musPosPanel.Controls.Add(Lbl("本句不透明度", 18, 80, 104));
         musAlphaBar = new TrackBar
         {
-            Left = 76, Top = 76, Width = 400, Height = 32,
+            Left = 130, Top = 76, Width = 346, Height = 32,
             Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
             SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.MusicAlpha)
         };
-        musAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
+        musAlphaBar.ValueChanged += (s2, e) => { if (!loading) ApplyScope("music"); };
         musPosPanel.Controls.Add(musAlphaBar);
         musAlphaVal = new Label { Left = 484, Top = 80, Width = 76, Text = Style.ClampAlpha(Style.MusicAlpha) + "%", AutoSize = false };
         musPosPanel.Controls.Add(musAlphaVal);
 
-        musPosPanel.Controls.Add(Lbl("上下句", 18, 114, 52));
+        musPosPanel.Controls.Add(Lbl("相邻句不透明度", 18, 114, 104));
         musPrevAlphaBar = new TrackBar
         {
-            Left = 76, Top = 110, Width = 400, Height = 32,
+            Left = 130, Top = 110, Width = 346, Height = 32,
             Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
             SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.MusicPrevAlpha)
         };
-        musPrevAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
+        musPrevAlphaBar.ValueChanged += (s2, e) => { if (!loading) ApplyScope("music"); };
         musPosPanel.Controls.Add(musPrevAlphaBar);
         musPrevAlphaVal = new Label { Left = 484, Top = 114, Width = 76, Text = Style.ClampAlpha(Style.MusicPrevAlpha) + "%", AutoSize = false };
         musPosPanel.Controls.Add(musPrevAlphaVal);
 
-        musPosPanel.Controls.Add(Lbl("歌名", 18, 148, 52));
+        musPosPanel.Controls.Add(Lbl("歌名不透明度", 18, 148, 104));
         musTitleAlphaBar = new TrackBar
         {
-            Left = 76, Top = 144, Width = 400, Height = 32,
+            Left = 130, Top = 144, Width = 346, Height = 32,
             Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
             SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.MusicTitleAlpha)
         };
-        musTitleAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
+        musTitleAlphaBar.ValueChanged += (s2, e) => { if (!loading) ApplyScope("music"); };
         musPosPanel.Controls.Add(musTitleAlphaBar);
         musTitleAlphaVal = new Label { Left = 484, Top = 148, Width = 76, Text = Style.ClampAlpha(Style.MusicTitleAlpha) + "%", AutoSize = false };
         musPosPanel.Controls.Add(musTitleAlphaVal);
-        gm.Controls.Add(musPosPanel);
+
+        // 行距：本句和上/下句之间留多宽。0 = 老间距，往右更松（最多 +80% 行高），往左更紧（最少 -40%）
+        musPosPanel.Controls.Add(Lbl("行距", 18, 182, 52));
+        musGapBar = new TrackBar
+        {
+            Left = 76, Top = 178, Width = 400, Height = 32,
+            Minimum = -40, Maximum = 80, TickStyle = TickStyle.None,
+            SmallChange = 5, LargeChange = 10, Value = Math.Max(-40, Math.Min(80, Style.MusicGap))
+        };
+        musGapBar.ValueChanged += (s2, e) =>
+        {
+            if (loading) return;
+            Style.MusicGap = musGapBar.Value;
+            musGapVal.Text = GapWord(musGapBar.Value);
+            // 只重画歌词这一块：走 Apply() 会把所有字幕条全量重画，拖着就卡
+            try { var mh2 = MusicHud.Current; if (mh2 != null) mh2.ApplyStyle(); } catch { }
+        };
+        musPosPanel.Controls.Add(musGapBar);
+        musGapVal = new Label { Left = 484, Top = 182, Width = 76, Text = GapWord(Style.MusicGap), AutoSize = false };
+        musPosPanel.Controls.Add(musGapVal);
+
+        // 弧度：上下句沿弧线排（模仿圆形轮盘），0 = 直排
+        musPosPanel.Controls.Add(Lbl("弧度", 18, 216, 52));
+        musArcBar = new TrackBar
+        {
+            Left = 76, Top = 212, Width = 400, Height = 32,
+            Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
+            SmallChange = 5, LargeChange = 10, Value = Math.Max(0, Math.Min(100, Style.MusicArc))
+        };
+        musArcBar.ValueChanged += (s2, e) =>
+        {
+            if (loading) return;
+            Style.MusicArc = musArcBar.Value;
+            musArcVal.Text = musArcBar.Value == 0 ? "关闭" : musArcBar.Value + "%";
+            try { var mh3 = MusicHud.Current; if (mh3 != null) mh3.ApplyStyle(); } catch { }
+        };
+        musPosPanel.Controls.Add(musArcBar);
+        musArcVal = new Label { Left = 484, Top = 216, Width = 76, Text = (Style.MusicArc == 0 ? "关闭" : Style.MusicArc + "%"), AutoSize = false };
+        musPosPanel.Controls.Add(musArcVal);
+        // 这组滑块不再上屏（改成 OpenMusicAdjust 弹窗），控件对象仍保留：
+        // SyncFromStyle 还会往里写值，删了会 NRE。
+        musPosPanel.Bounds = new Rectangle(0, 0, 566, 250);
+        musPosPanel.Visible = false;
         var tipBar = new ToolTip();
         tipBar.SetToolTip(musWidthBar, "面板占屏幕宽度的百分比：往右拖＝更宽");
         tipBar.SetToolTip(musTopBar, "垂直位置：往左拖＝往上，往右拖＝往下");
+        tipBar.SetToolTip(musGapBar, "本句和上句、下句之间的间距。\n默认 = 老版距离；往右更松，往左更紧（开歌词固定框时这首歌整体高度跟着变）。");
         Controls.Add(gm);
 
         // ---- 英文字号：每条字幕的英文行各设一份，0 = 自动（按各自中文字号的比例）----
@@ -7289,7 +9411,7 @@ class SettingsForm : Form
         tipEn2.SetToolTip(enExtra, "警用副条（普通字幕条）的英文行；0 = 它自己中文的 68%");
         Controls.Add(gse);
 
-        var gp = new GroupBox { Text = "警情面板（三块各管各的开关）", Left = 14, Top = 444, Width = 572, Height = 212 };
+        var gp = new GroupBox { Text = "警情面板（三块各管各的开关）", Left = 14, Top = 444, Width = 572, Height = 268 };
         gpBox = gp;
         policeOn = new CheckBox { Text = "警用电台这一路（总开关）", Left = 18, Top = 24, Width = 520, Height = 26, Checked = Style.PoliceOn };
         gp.Controls.Add(policeOn);
@@ -7300,6 +9422,12 @@ class SettingsForm : Form
         polCapOn = new CheckBox { Text = "卡片下方的字幕（带调度徽标的窄条）", Left = 18, Top = 76, Width = 368, Height = 26, Checked = Style.PoliceCapOn };
         polCapOn.CheckedChanged += (s2, e) => { if (!loading) Apply(); };
         gp.Controls.Add(polCapOn);
+        // 与卡片分离：拆成独立一条（lane_cap），位置/缩放/透明度全归自己，卡片怎么变都不牵动它
+        polCapSplitCk = new CheckBox { Text = "字幕与卡片分离（可单独拖）", Left = 280, Top = 130, Width = 284, Height = 26, Checked = Style.PoliceCapSplit };
+        polCapSplitCk.Click += (s2, e) => { if (!loading) Apply(); };
+        new ToolTip().SetToolTip(polCapSplitCk,
+            "勾上以后这条窄字幕不再画在卡片里，而是自己一条：\nShift+F5 可以单独拖动、右键上下拖缩放、双击复位。\n卡片的大小、对齐、位置再怎么变都不影响它；卡片没有数据时它照样显示。");
+        gp.Controls.Add(polCapSplitCk);
         policeCapBtn = new Button { Text = "调这条字幕…", Left = 396, Top = 76, Width = 118, Height = 26 };
         policeCapBtn.Click += (s2, e) => OpenPoliceCapAdjust();
         gp.Controls.Add(policeCapBtn);
@@ -7328,65 +9456,82 @@ class SettingsForm : Form
         };
         outPolice.ValueChanged += (s2, e) => { if (!loading) Apply(); };
         gp.Controls.Add(outPolice);
-        gp.Controls.Add(Lbl("卡片位置", 18, 168, 60));
-        polSideVal = Style.PolicePos == "right" ? "right" : "left";
+        gp.Controls.Add(Lbl("卡片位置", 18, 162, 60));
+        polSideVal = Style.PolicePos == "right" ? "right" : (Style.PolicePos == "center" ? "center" : "left");
         polSideL = new CheckBox
         {
-            Text = "屏幕左侧", Left = 84, Top = 166, Width = 104, Height = 26,
+            Text = "屏幕左侧", Left = 84, Top = 162, Width = 92, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = polSideVal == "left"
         };
+        polSideC = new CheckBox
+        {
+            Text = "屏幕中间", Left = 180, Top = 162, Width = 92, Height = 26,
+            Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
+            Checked = polSideVal == "center"
+        };
         polSideR = new CheckBox
         {
-            Text = "屏幕右侧", Left = 196, Top = 166, Width = 104, Height = 26,
+            Text = "屏幕右侧", Left = 276, Top = 162, Width = 92, Height = 26,
             Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter,
             Checked = polSideVal == "right"
         };
-        polSideL.Click += (s2, e) => { polSideVal = "left"; polSideL.Checked = true; polSideR.Checked = false; Style.ClearFree("police"); Apply(); };
-        polSideR.Click += (s2, e) => { polSideVal = "right"; polSideR.Checked = true; polSideL.Checked = false; Style.ClearFree("police"); Apply(); };
+        polSideL.Click += (s2, e) => { polSideVal = "left"; polSideL.Checked = true; polSideC.Checked = false; polSideR.Checked = false; Style.ClearFree("police"); Apply(); };
+        polSideC.Click += (s2, e) => { polSideVal = "center"; polSideL.Checked = false; polSideC.Checked = true; polSideR.Checked = false; Style.ClearFree("police"); Apply(); };
+        polSideR.Click += (s2, e) => { polSideVal = "right"; polSideL.Checked = false; polSideC.Checked = false; polSideR.Checked = true; Style.ClearFree("police"); Apply(); };
         gp.Controls.Add(polSideL);
+        gp.Controls.Add(polSideC);
         gp.Controls.Add(polSideR);
 
-        polPosBtn = new Button { Text = "卡片微调 ▾", Left = 396, Top = 164, Width = 118, Height = 26 };
-        polPosBtn.Click += (s2, e) => { polPosOpen = !polPosOpen; if (polPosOpen) { subPosOpen = false; musPosOpen = false; Hud.PreviewMusic(false); } LayoutPanels(); Hud.PreviewAdjust(subPosOpen, polPosOpen); };
-        gp.Controls.Add(polPosBtn);
-
-        polShiftPanel = new Panel { Left = 0, Top = 194, Width = 566, Height = 114, Visible = false };
-        polShiftPanel.Controls.Add(Lbl("左右", 18, 12, 52));
-        polShiftX = new TrackBar
-        {
-            Left = 76, Top = 8, Width = 400, Height = 32,
-            Minimum = -100, Maximum = 100, TickStyle = TickStyle.None,
-            SmallChange = 1, LargeChange = 5, Value = Math.Max(-100, Math.Min(100, Style.PoliceShiftX))
-        };
-        polShiftPanel.Controls.Add(polShiftX);
-        polShiftXVal = new Label { Left = 484, Top = 12, Width = 96, Text = ShiftWordX(Style.PoliceShiftX), AutoSize = false };
-        polShiftPanel.Controls.Add(polShiftXVal);
-
-        polShiftPanel.Controls.Add(Lbl("上下", 18, 46, 52));
-        polShiftY = new TrackBar
-        {
-            Left = 76, Top = 42, Width = 400, Height = 32,
-            Minimum = -100, Maximum = 100, TickStyle = TickStyle.None,
-            SmallChange = 1, LargeChange = 5, Value = Math.Max(-100, Math.Min(100, Style.PoliceShiftY))
-        };
-        polShiftPanel.Controls.Add(polShiftY);
-        polShiftYVal = new Label { Left = 484, Top = 46, Width = 96, Text = ShiftWordY(Style.PoliceShiftY), AutoSize = false };
-        polShiftPanel.Controls.Add(polShiftYVal);
+        // 「卡片微调 ▾」那个可展开块已经拆掉了：点开只有透明度 / 对齐 / 宽度三项，
+        // 还得先点一下才看得见。三项现在直接摆在面板上，不再藏一层。
 
         // 不透明度：整块警用卡片（含追捕状态卡和卡片里的字幕）一起淡
-        polShiftPanel.Controls.Add(Lbl("透明", 18, 80, 52));
+        gp.Controls.Add(Lbl("卡片透明度", 18, 232, 76));
         polAlphaBar = new TrackBar
         {
-            Left = 76, Top = 76, Width = 400, Height = 32,
+            Left = 96, Top = 228, Width = 380, Height = 32,
             Minimum = 0, Maximum = 100, TickStyle = TickStyle.None,
             SmallChange = 5, LargeChange = 10, Value = Style.ClampAlpha(Style.PoliceAlpha)
         };
-        polAlphaBar.ValueChanged += (s2, e) => { if (!loading) Apply(); };
-        polShiftPanel.Controls.Add(polAlphaBar);
-        polAlphaVal = new Label { Left = 484, Top = 80, Width = 96, Text = Style.ClampAlpha(Style.PoliceAlpha) + "%", AutoSize = false };
-        polShiftPanel.Controls.Add(polAlphaVal);
-        gp.Controls.Add(polShiftPanel);
+        // 透明度只动这一块：拖动滑块时只重画警用那两块，不跑整套 Apply（那会把所有字幕条
+        // 的 4K 位图全重画一遍，就是拖起来发卡的根源）
+        polAlphaBar.ValueChanged += (s2, e) =>
+        {
+            if (loading) return;
+            Style.PoliceAlpha = Style.ClampAlpha(polAlphaBar.Value);
+            polAlphaVal.Text = Style.PoliceAlpha + "%";
+            try { if (Hud.PoliceHud != null) Hud.PoliceHud.ApplyStyle(); if (Hud.PoliceCapHud != null) Hud.PoliceCapHud.ApplyStyle(); } catch { }
+            try { if (Hud.PoliceExtraHud != null) Hud.PoliceExtraHud.ApplyStyle(); } catch { }
+        };
+        gp.Controls.Add(polAlphaBar);
+        polAlphaVal = new Label { Left = 484, Top = 232, Width = 96, Text = Style.ClampAlpha(Style.PoliceAlpha) + "%", AutoSize = false };
+        gp.Controls.Add(polAlphaVal);
+
+        // —— 卡片对齐 + 固定宽度 ——
+        // 卡片宽本来跟着支援芯片数量在 300~400 之间跳，贴左时右边缘来回伸缩，看着像卡片在自己动。
+        // 这里定一个宽，再选字往哪边靠，位置就钉死了。
+        polCardAlignVal = Style.PoliceCardAlign == "right" ? "right" : (Style.PoliceCardAlign == "center" ? "center" : "left");
+        gp.Controls.Add(Lbl("卡片对齐", 18, 194, 68));
+        polCardAlignL = new CheckBox { Text = "左", Left = 88, Top = 194, Width = 56, Height = 24, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = polCardAlignVal == "left" };
+        polCardAlignC = new CheckBox { Text = "中", Left = 150, Top = 194, Width = 56, Height = 24, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = polCardAlignVal == "center" };
+        polCardAlignR = new CheckBox { Text = "右", Left = 212, Top = 194, Width = 56, Height = 24, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = polCardAlignVal == "right" };
+        polCardAlignL.Click += (s2, e) => { polCardAlignVal = "left"; polCardAlignL.Checked = true; polCardAlignC.Checked = false; polCardAlignR.Checked = false; Apply(); };
+        polCardAlignC.Click += (s2, e) => { polCardAlignVal = "center"; polCardAlignL.Checked = false; polCardAlignC.Checked = true; polCardAlignR.Checked = false; Apply(); };
+        polCardAlignR.Click += (s2, e) => { polCardAlignVal = "right"; polCardAlignL.Checked = false; polCardAlignC.Checked = false; polCardAlignR.Checked = true; Apply(); };
+        gp.Controls.Add(polCardAlignL);
+        gp.Controls.Add(polCardAlignC);
+        gp.Controls.Add(polCardAlignR);
+
+        gp.Controls.Add(Lbl("卡片宽度", 300, 194, 68));
+        polCardW = new NumericUpDown
+        {
+            Left = 372, Top = 192, Width = 78, Minimum = 0, Maximum = 800,
+            Increment = 1, Value = Math.Max(0, Math.Min(800, Style.PoliceCardW))
+        };
+        polCardW.ValueChanged += (s2, e) => { if (!loading) ApplyScope("police"); };
+        gp.Controls.Add(polCardW);
+        gp.Controls.Add(Lbl("0 = 自动", 456, 194, 96));
         var tipPolice = new ToolTip();
         tipPolice.SetToolTip(policeSize, "整块警情面板的统一缩放：卡片、追捕状态卡、卡片里的字和留白一起放大缩小；100% = 原生大小");
         tipPolice.SetToolTip(policeOn, "警用这一路的总开关：关掉后警用电台、状态卡、卡片下方字幕条、额外条全部不显示，内容也不回到底部主字幕条");
@@ -7396,6 +9541,11 @@ class SettingsForm : Form
         tipPolice.SetToolTip(polSideL, "点左/右会清掉你在自由布局里给「警情卡片」拖出来的固定位置，回到贴左/贴右对齐");
         tipPolice.SetToolTip(polSideR, "点左/右会清掉你在自由布局里给「警情卡片」拖出来的固定位置，回到贴左/贴右对齐");
         tipPolice.SetToolTip(policeAdjBtn, "这条字幕条的字号 / 颜色 / 左右位置 / 上下微调，带预览");
+        tipPolice.SetToolTip(polAlphaBar, "整块警情卡片一起变淡：状态卡、卡片里的字、卡片下方那条字幕都跟着走；0% = 只剩极淡的轮廓");
+        tipPolice.SetToolTip(polCardW, "0 = 跟着内容自动伸缩；填了数字就固定这个宽度（会随上面「卡片大小」一起缩放）");
+        tipPolice.SetToolTip(polCardAlignL, "固定宽度之后，卡片里的字往哪边靠");
+        tipPolice.SetToolTip(polCardAlignC, "固定宽度之后，卡片里的字往哪边靠");
+        tipPolice.SetToolTip(polCardAlignR, "固定宽度之后，卡片里的字往哪边靠");
         Controls.Add(gp);
 
         // 显示：字幕贴在哪块屏。单屏用户留着「跟随游戏」即可；
@@ -7428,7 +9578,7 @@ class SettingsForm : Form
 
         // 识别分支：五路各自开关，关掉哪路哪路就不再上屏（引擎照常在跑，只是不画）
         // 这一组和开机/联动一起收进「设置…」弹窗，主窗口只留字幕/歌词/警情三块
-        var gb = new GroupBox { Text = "识别分支（单独关掉吵的那一路）", Left = 14, Top = 588, Width = 572, Height = 240 };
+        var gb = new GroupBox { Text = "识别分支（单独关掉吵的那一路）", Left = 14, Top = 588, Width = 572, Height = 250 };
         gbBox = gb;
         brRadio = new CheckBox { Text = "电台播音", Left = 18, Top = 24, Width = 118, Height = 26, Checked = Style.BrRadio };
         brNpc = new CheckBox { Text = "路人闲聊", Left = 150, Top = 24, Width = 118, Height = 26, Checked = Style.BrNpc };
@@ -7439,13 +9589,6 @@ class SettingsForm : Form
         gb.Controls.Add(brPolice);
         gb.Controls.Add(brMusic);
 
-        brHint = new Label
-        {
-            Text = "勾掉只停显示；要真从引擎里停掉这一路，点右边按钮（约 2 秒）",
-            Left = 18, Top = 58, Width = 380, Height = 22, AutoSize = false,
-            Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.Gray
-        };
-        gb.Controls.Add(brHint);
         // 引擎只在启动时读清单：改完必须重启 worker 才真的不跑那一路
         brApply = new Button { Text = "应用到引擎（重启）", Left = 402, Top = 52, Width = 152, Height = 26 };
         brApply.Click += (s2, e) =>
@@ -7472,66 +9615,88 @@ class SettingsForm : Form
         gb.Controls.Add(Lbl("路人识别", 18, 152, 72));
         npcGainA = new RadioButton { Text = "宽松", Left = 94, Top = 148, Width = 70, Height = 24 };
         npcGainB = new RadioButton { Text = "标准", Left = 166, Top = 148, Width = 70, Height = 24 };
-        npcGainC = new RadioButton { Text = "严格", Left = 238, Top = 148, Width = 70, Height = 24 };
+        npcGainC = new RadioButton { Text = "严格", Left = 238, Top = 148, Width = 60, Height = 24 };
         npcGainA.Checked = Style.NpcGain <= 0;
-        npcGainC.Checked = Style.NpcGain >= 2;
+        npcGainC.Checked = Style.NpcGain == 2;
         npcGainB.Checked = Style.NpcGain == 1;
+        // 单选按钮在同一父容器里会自动互斥：这组和「识别步长」那组必须各套一个 Panel，
+        // 否则选路人强度会把步长的选中清掉，反之亦然（同父 GroupBox 就算同一组）。
+        var npcGainPanel = new Panel { Left = 92, Top = 146, Width = 210, Height = 28, BackColor = Color.Transparent };
+        gb.Controls.Add(npcGainPanel);
         foreach (var rb in new[] { npcGainA, npcGainB, npcGainC })
         {
-            gb.Controls.Add(rb);
+            rb.Left -= 92; rb.Top -= 146;
+            npcGainPanel.Controls.Add(rb);
             rb.CheckedChanged += (s2, e) =>
             {
                 if (loading) return;
                 Style.NpcGain = npcGainA.Checked ? 0 : (npcGainC.Checked ? 2 : 1);
             };
         }
-        tipBr.SetToolTip(npcGainA, "静音阈值 -65 dB（上游原值）：街对面、楼上、远处的路人说话也认。\n台词出得最全，但「人走远了字幕还在走」就是在这一档最容易遇到。");
-        tipBr.SetToolTip(npcGainB, "静音阈值 -57 dB：折中。走开一两步还认，再远就停。");
-        tipBr.SetToolTip(npcGainC, "静音阈值 -50 dB：只认身边的说话声，一转身就没字幕。\n代价是本来就小声的对话（街角、掩体后）会直接不出。\n三档都只改 npc 库，点「应用到引擎（重启）」才写进 engine.json 并重启识别。");
+        tipBr.SetToolTip(npcGainA, "静音阈值 -65 dB（上游原值），外加把匹配窗口放宽到 2.2 秒、句尾延续 1.8 秒（另外两档是 1.75 / 1.0）。\n街对面、楼上、远处小声断续的说话都更容易认出来，台词出得最全。\n适合看乐子——不嫌碎嘴、就想听街上都在聊什么的时候用这档。\n代价是「人走远了字幕还在走」在这一档最容易遇到。");
+        tipBr.SetToolTip(npcGainB,
+            "静音阈值 -57 dB，介于宽松与严格之间；匹配窗口 1.75 秒、句尾延续 1.0 秒，和严格档一样紧。\n"
+            + "注意这一档没有单独实测：窗口比宽松档短 0.45 秒，凑票更难，实际听感会偏向严格那一侧。\n"
+            + "想要明确效果就用宽松或严格这两档，它们各自有日志依据。");
+        tipBr.SetToolTip(npcGainC, "静音阈值 -50 dB：只认身边的说话声，一转身就没字幕。\n代价是本来就小声的对话（街角、掩体后）会直接不出。\n严格档还会关掉联想补全：引擎没听清时不再按上下文补一句，只出真听到的。\n三档都只改 npc 库，点「应用到引擎（重启）」才写进 engine.json 并重启识别。");
 
-        // 锁定键：点一下框，再按想要的组合键就改；只允许带 Shift/Ctrl/Alt
-        gb.Controls.Add(Lbl("锁定键", 18, 210, 72));
-        npcLockKeyBox = new TextBox
+        // 锁定键：点一下框，再按想要的键就改；组合键、单键都行（单键会全局占用）
+        // 聚焦键分两个：车上和车下是游戏里两套不同的动作，各设一个
+        gb.Controls.Add(Lbl("聚焦键（按住）", 18, 178, 96));
+        gb.Controls.Add(Lbl("步行", 120, 178, 40));
+        focusKeyBox = new TextBox
         {
-            Left = 94, Top = 208, Width = 150, Height = 24, ReadOnly = true,
-            Text = Style.NpcLockKey, BackColor = Color.White, TextAlign = HorizontalAlignment.Center
+            Left = 164, Top = 176, Width = 90, Height = 24, ReadOnly = true,
+            Text = Style.FocusKey, BackColor = Color.White, TextAlign = HorizontalAlignment.Center
         };
-        gb.Controls.Add(npcLockKeyBox);
-        var lockHint = new Label
+        gb.Controls.Add(focusKeyBox);
+        gb.Controls.Add(Lbl("车上", 260, 178, 40));
+        focusCarBox = new TextBox
         {
-            Text = "（点框后按新组合键；锁定期间只显示他一个人）",
-            Left = 250, Top = 212, Width = 300, Height = 20, AutoSize = false,
-            Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.Gray
+            Left = 304, Top = 176, Width = 90, Height = 24, ReadOnly = true,
+            Text = string.IsNullOrEmpty(Style.FocusKeyCar) ? "同步行" : Style.FocusKeyCar,
+            BackColor = Color.White, TextAlign = HorizontalAlignment.Center
         };
-        gb.Controls.Add(lockHint);
-        tipBr.SetToolTip(npcLockKeyBox,
-            "按这个键＝锁定当前正在说话的那个路人：之后只显示他的字幕，别人一律不出，再按一次解锁；\n"
-            + "他 15 秒不说话也会自动解锁。\n"
-            + "句子是引擎按「场景+角色」认人的，所以同一个人换到别的场景会被当成新身份，锁就自然失效了。");
-        npcLockKeyBox.KeyDown += (s2, e) =>
+        gb.Controls.Add(focusCarBox);
+        tipBr.SetToolTip(focusKeyBox,
+            "步行时按住这个键（够 0.3 秒）才进方位聚焦：只显示你正对着那个方向的台词，侧后方的人静默；松开就恢复。\n"
+            + "鼠标右键、中键、侧键都能设（在框里按一下那个键），也能设键盘单键。\n"
+            + "钩子不吞键——游戏照常收到这个键。");
+        tipBr.SetToolTip(focusCarBox,
+            "车上聚焦用这个键。车上和车下的聚焦在游戏里是两套不同的动作，所以分开设。\n"
+            + "两个键都能用：任意一个按住都进聚焦，各按各的退出。\n"
+            + "显示「同步行」＝不用独立键，跟步行那个一样。");
+        Action<TextBox, int> bindFocusBox = (box, idx) =>
         {
-            e.SuppressKeyPress = true;
-            e.Handled = true;
-            if (e.KeyCode == Keys.ShiftKey || e.KeyCode == Keys.ControlKey || e.KeyCode == Keys.Menu) return;
-            string mods = "";
-            if ((e.Modifiers & Keys.Shift) != 0) mods += "Shift+";
-            if ((e.Modifiers & Keys.Control) != 0) mods += "Ctrl+";
-            if ((e.Modifiers & Keys.Alt) != 0) mods += "Alt+";
-            if (mods.Length == 0 || e.KeyCode == Keys.None) { npcLockKeyBox.Text = "要带 Shift/Ctrl/Alt"; return; }
-            string full = mods + e.KeyCode.ToString();
-            Style.NpcLockKey = full;
-            npcLockKeyBox.Text = full;
-            Hud.Log("npc lock key -> " + full);
+            box.MouseDown += (s2, e) =>
+            {
+                string full = null;
+                if (e.Button == MouseButtons.Right) full = "RButton";
+                else if (e.Button == MouseButtons.Middle) full = "MButton";
+                else if (e.Button == MouseButtons.XButton1) full = "Mouse4";
+                else if (e.Button == MouseButtons.XButton2) full = "Mouse5";
+                if (full == null) return;
+                SetFocusKeyVal(idx, full, box);
+            };
+            box.KeyDown += (s2, e) =>
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                if (e.KeyCode == Keys.ShiftKey || e.KeyCode == Keys.ControlKey || e.KeyCode == Keys.Menu) return;
+                if (e.KeyCode == Keys.None) return;
+                string mods = "";
+                if ((e.Modifiers & Keys.Shift) != 0) mods += "Shift+";
+                if ((e.Modifiers & Keys.Control) != 0) mods += "Ctrl+";
+                if ((e.Modifiers & Keys.Alt) != 0) mods += "Alt+";
+                SetFocusKeyVal(idx, mods + e.KeyCode.ToString(), box);
+            };
         };
+        bindFocusBox(focusKeyBox, 0);
+        bindFocusBox(focusCarBox, 1);
 
-        downmixCb = new CheckBox
-        {
-            Text = "多声道智能下混（左右说话也不压；关掉＝原样多声道）",
-            Left = 18, Top = 178, Width = 530, Height = 24, Checked = Style.Downmix
-        };
-        gb.Controls.Add(downmixCb);
-        tipBr.SetToolTip(downmixCb, "开着：本机先按每个声道当下的能量自适应混成单声道——左边的人说话就吃左边的声道，中置照旧，衰减只有包络平滑那一点（杜比 Atmos 那类设备必须开）\n关掉：原样把多声道交给引擎，1.5.5 以前的老行为，左右两侧的声音会被引擎的固定权重压掉 12~15 dB\n两种都要重启 GtaSub 才生效，日志会写当前用的是哪种");
-        downmixCb.CheckedChanged += (s2, e) => { if (loading) return; Style.Downmix = downmixCb.Checked; Apply(); };
+        // 多声道智能下混已固定开启（不再给开关）：杜比/空间音效设备离了它会压掉左右两侧的人声，
+        // 而且方位（聚焦要用的左右/前后比）就是在这段里顺带算出来的，关掉等于把聚焦也关掉
+        Style.Downmix = true;
 
         // 识别步长：引擎多久算一次（越小越及时，越费 CPU）。改的是 engine.json 的 interval
         // 用三个单选而不是下拉框：下拉在这台机器上总被莫名其妙的失活收回去，选项本来也只有三个
@@ -7545,25 +9710,19 @@ class SettingsForm : Form
         stepR025.Checked = Style.EngineStep <= 0.35;
         stepR10.Checked = Style.EngineStep >= 0.75;
         stepR05.Checked = !stepR025.Checked && !stepR10.Checked;
+        var stepPanel = new Panel { Left = 92, Top = 80, Width = 452, Height = 28, BackColor = Color.Transparent };
+        gb.Controls.Add(stepPanel);
         foreach (var rb in new[] { stepR025, stepR05, stepR10 })
         {
-            gb.Controls.Add(rb);
+            rb.Left -= 92; rb.Top -= 80;
+            stepPanel.Controls.Add(rb);
             rb.CheckedChanged += (s2, e) =>
             {
                 if (loading) return;
                 Style.EngineStep = stepR025.Checked ? 0.25 : (stepR10.Checked ? 1.0 : 0.5);
                 Style.EngineStepRadio = Style.EngineStep;   // 电台跟主档走，不再固定 0.5
-                stepHint.Text = StepHintText(Style.EngineStep);
             };
         }
-        stepHint = new Label
-        {
-            Text = "",
-            Left = 18, Top = 112, Width = 540, Height = 34, AutoSize = false,
-            Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.Gray
-        };
-        gb.Controls.Add(stepHint);
-        stepHint.Text = StepHintText(Style.EngineStep);
         tipBr.SetToolTip(stepLbl,
             "占整机的大概值（任务管理器口径，语音不断时；0.25 档 / 0.5 档）：\n"
             + "· 主流 6 核 12 线程（i5-12400、R5 5600 这类）：约 22% / 14%\n"
@@ -7589,12 +9748,6 @@ class SettingsForm : Form
             Checked = HasHook(Style.LauncherCmd)
         };
         Controls.Add(hookCmd);
-        hookHint = new Label
-        {
-            Left = 38, Top = 742, Width = 540, Height = 18, AutoSize = false,
-            Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.Gray
-        };
-        Controls.Add(hookHint);
         hookCmd.CheckedChanged += (s2, e) =>
         {
             if (loading || applying) return;
@@ -7630,8 +9783,6 @@ class SettingsForm : Form
             UpdateHookHint();
             Apply();
         };
-        autoScale = new CheckBox { Text = "按屏幕分辨率自动缩放（1920×1080 为基准，换机器不用调字号）", Left = 18, Top = 724, Width = 552, Height = 26, Checked = Style.AutoScale };
-        Controls.Add(autoScale);
         checkLibs = new CheckBox { Text = "启动时检查字幕库完整性（缺库会弹提示；关掉＝不再提醒）", Left = 18, Top = 748, Width = 552, Height = 26, Checked = Style.CheckLibs };
         Controls.Add(checkLibs);
         tipStartup = new ToolTip { AutoPopDelay = 12000, InitialDelay = 300, ReshowDelay = 100 };
@@ -7641,20 +9792,13 @@ class SettingsForm : Form
             "不勾：开机不会启动，必须先手动打开 GtaSub，游戏里才有字幕。\r\n" +
             "注意：exe 换过目录或重新编译到别处，这个勾选会指向旧路径，要重新勾一次。");
 
-        startupHint = new Label
-        {
-            Text = "勾上写 HKCU\\...\\Run，登录即启动；不勾＝每次开机手动开；换 exe 目录要重勾",
-            Left = 38, Top = 726, Width = 540, Height = 18, AutoSize = false,
-            Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.Gray
-        };
-        Controls.Add(startupHint);
 
         moreBtn = new Button { Text = "设置…（开机 / 联动 / 识别分支 / 字幕库）", Left = 14, Top = 706, Width = 380, Height = 28 };
         moreBtn.Click += (s2, e) => OpenMore();
         Controls.Add(moreBtn);
         // 这些开关平时藏起来，点“更多设置”才在独立小窗里露面
         autoGame.Visible = exitWithGame.Visible = runStartup.Visible = hookCmd.Visible =
-            autoScale.Visible = checkLibs.Visible = startupHint.Visible = hookHint.Visible = false;
+            checkLibs.Visible = false;
         var reset = new Button { Text = "恢复默认", Left = 14, Top = 734, Width = 120, Height = 30 };
         reset.Click += (s2, e) => ResetDefaults();
         Controls.Add(reset);
@@ -7663,8 +9807,8 @@ class SettingsForm : Form
         Controls.Add(close);
         var tip = new Label
         {
-            Text = "按键都要带 Shift：F5 布局 · F6 演示 · F7 字幕\nF8 设置 · F9 歌词 · F11 英文",
-            Left = 148, Top = 768, Width = 300, Height = 46,
+            Text = "Shift + F5 布局 · F6 演示 · F7 字幕 · F8 设置\nF9 歌词 · F10 跟随 · F11 英文",
+            Left = 148, Top = 768, Width = 312, Height = 46,
             AutoSize = false,
             Font = new Font("Microsoft YaHei UI", 8f),
             ForeColor = Color.Gray
@@ -7673,7 +9817,7 @@ class SettingsForm : Form
 
         subSize.ValueChanged += (s2, e) => Apply();
         enSize.ValueChanged += (s2, e) => { if (!loading) Apply(); };
-        musSize.ValueChanged += (s2, e) => Apply();
+        musSize.ValueChanged += (s2, e) => ApplyScope("music");
         musOn.CheckedChanged += (s2, e) =>
         {
             if (loading) return;
@@ -7681,17 +9825,14 @@ class SettingsForm : Form
             Apply();
         };
         musEn.CheckedChanged += (s2, e) => Apply();
+        musOwn.CheckedChanged += (s2, e) => { if (!loading) Apply(); };
         policeOn.CheckedChanged += (s2, e) =>
         {
             if (loading) return;
             loading = true; brPolice.Checked = policeOn.Checked; loading = false;
             Apply();
         };
-        subShiftX.ValueChanged += (s2, e) => { if (!loading) Style.ClearFree("main"); subShiftXVal.Text = ShiftWordX(subShiftX.Value); Apply(); };
-        subShiftY.ValueChanged += (s2, e) => { if (!loading) Style.ClearFree("main"); subShiftYVal.Text = ShiftWordY(subShiftY.Value); Apply(); };
-        polShiftX.ValueChanged += (s2, e) => { if (!loading) Style.ClearFree("police"); polShiftXVal.Text = ShiftWordX(polShiftX.Value); Apply(); };
-        polShiftY.ValueChanged += (s2, e) => { if (!loading) Style.ClearFree("police"); polShiftYVal.Text = ShiftWordY(polShiftY.Value); Apply(); };
-        policeSize.ValueChanged += (s2, e) => Apply();
+        policeSize.ValueChanged += (s2, e) => ApplyScope("police");
         subSideL.CheckedChanged += (s2, e) => { if (subSideL.Checked && subSideR.Checked) subSideR.Checked = false; if (!loading) Style.ClearFree("main"); Apply(); };
         subSideR.CheckedChanged += (s2, e) => { if (subSideR.Checked && subSideL.Checked) subSideL.Checked = false; if (!loading) Style.ClearFree("main"); Apply(); };
         capOn.CheckedChanged += (s2, e) => Apply();
@@ -7712,17 +9853,16 @@ class SettingsForm : Form
         autoGame.CheckedChanged += (s2, e) => Apply();
         exitWithGame.CheckedChanged += (s2, e) => Apply();
         runStartup.CheckedChanged += (s2, e) => Apply();
-        autoScale.CheckedChanged += (s2, e) => Apply();
         checkLibs.CheckedChanged += (s2, e) => Apply();
         musWidthBar.ValueChanged += (s2, e) =>
         {
             musWidthVal.Text = musWidthBar.Value + "% 屏宽";
-            Apply();
+            ApplyScope("music");
         };
         musTopBar.ValueChanged += (s2, e) =>
         {
             musTopVal.Text = TopWord(musTopBar.Value);
-            Apply();
+            ApplyScope("music");
         };
 
         // 手动按 DPI 放大布局（WinForms 自动缩放对无设计器窗体不可靠）
@@ -7930,10 +10070,8 @@ class SettingsForm : Form
 
     void UpdateHookHint()
     {
-        if (hookHint == null) return;
-        hookHint.Text = string.IsNullOrEmpty(Style.LauncherCmd)
-            ? "还没选启动器 cmd：勾上会让你挑一个（比如 series-x.cmd）"
-            : "写入目标：" + Style.LauncherCmd;
+        // 灰字说明已经收进悬停提示，这里只留日志
+        Hud.Log("hook 目标: " + (string.IsNullOrEmpty(Style.LauncherCmd) ? "(未选)" : Style.LauncherCmd));
     }
 
     // 警用字幕（普通字幕条形式）的调整窗：字号 / 颜色 / 左右位置 / 微调，带预览。
@@ -7957,6 +10095,7 @@ class SettingsForm : Form
         LayoutPanels();
         Hud.PreviewAdjust(subPosOpen, polPosOpen);
         Hud.PreviewMusic(musPosOpen);
+        OpenMusicAdjust();
     }
 
     void OpenPoliceAdjust()
@@ -7987,21 +10126,25 @@ class SettingsForm : Form
             f.Controls.Add(colBtn);
 
             f.Controls.Add(Lbl("位置", 18, 92, 52));
-            var sideL2 = new CheckBox { Text = "贴左", Left = 76, Top = 90, Width = 104, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = sideVal == "left" };
+            // 这三个只管文字在固定框里靠哪边：整条的位置不受它们影响，
+            // 想挪位置进布局模式（Shift+F5）直接拖，记住的坐标写在 ini 的 free_extraN。
+            var sideL2 = new CheckBox { Text = "左对齐", Left = 76, Top = 90, Width = 104, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = sideVal == "left" };
             var sideC2 = new CheckBox { Text = "居中", Left = 188, Top = 90, Width = 104, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = sideVal == "center" };
-            var sideR2 = new CheckBox { Text = "贴右", Left = 300, Top = 90, Width = 104, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = sideVal == "right" };
+            var sideR2 = new CheckBox { Text = "右对齐", Left = 300, Top = 90, Width = 104, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = sideVal == "right" };
             sideL2.Click += (a, b) => { sideVal = "left"; sideL2.Checked = true; sideC2.Checked = false; sideR2.Checked = false; };
             sideC2.Click += (a, b) => { sideVal = "center"; sideL2.Checked = false; sideC2.Checked = true; sideR2.Checked = false; };
             sideR2.Click += (a, b) => { sideVal = "right"; sideL2.Checked = false; sideC2.Checked = false; sideR2.Checked = true; };
             f.Controls.Add(sideL2); f.Controls.Add(sideC2); f.Controls.Add(sideR2);
-
-            var prev = new Panel { Left = 18, Top = 322, Width = 484, Height = 96, BackColor = Color.FromArgb(18, 18, 18) };
-            f.Controls.Add(prev);
+            var sideTip2 = new ToolTip();
+            sideTip2.SetToolTip(sideL2, "长句、短句都从框的左边开始排，左边缘不会左右跳");
+            sideTip2.SetToolTip(sideC2, "每句都以框的中心对齐（默认）");
+            sideTip2.SetToolTip(sideR2, "每句都贴到框的右边，右边缘不会左右跳");
+            sideTip2.SetToolTip(sideL2, sideTip2.GetToolTip(sideL2) + "\n这一条整块的位置只由布局模式拖动决定，换对齐方式不会挪位置");
 
             // 新句怎么上屏：叠在最下层（最多三条）还是直接替换最老那句（始终一条）
-            f.Controls.Add(Lbl("叠放", 18, 286, 52));
-            var stackOn = new CheckBox { Text = "新句叠在最下层", Left = 76, Top = 284, Width = 150, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = Style.PoliceExtraStack };
-            var stackOff = new CheckBox { Text = "直接替换最老那句", Left = 232, Top = 284, Width = 160, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = !Style.PoliceExtraStack };
+            f.Controls.Add(Lbl("叠放", 18, 216, 52));
+            var stackOn = new CheckBox { Text = "新句叠在最下层", Left = 76, Top = 214, Width = 150, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = Style.PoliceExtraStack };
+            var stackOff = new CheckBox { Text = "直接替换最老那句", Left = 232, Top = 214, Width = 160, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = !Style.PoliceExtraStack };
             Action pickStack = () => { stackOn.Checked = Style.PoliceExtraStack; stackOff.Checked = !Style.PoliceExtraStack; };
             stackOn.Click += (a, b) => { Style.PoliceExtraStack = true; pickStack(); };
             stackOff.Click += (a, b) => { Style.PoliceExtraStack = false; pickStack(); };
@@ -8012,8 +10155,8 @@ class SettingsForm : Form
 
             // 前缀：只有一个开关——要不要在台词前面挂「调度中心：」这截名字。
             // 名字本身照旧归一到短名（Central/heli dispatch → 调度中心），不再分「完整/简短」两档
-            f.Controls.Add(Lbl("前缀", 18, 248, 52));
-            var preOn = new CheckBox { Text = "显示前缀", Left = 76, Top = 246, Width = 240, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = preVal != 2 };
+            f.Controls.Add(Lbl("前缀", 18, 172, 52));
+            var preOn = new CheckBox { Text = "显示前缀", Left = 76, Top = 170, Width = 240, Height = 26, Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter, Checked = preVal != 2 };
             Action pickPre = () => { preOn.Checked = preVal != 2; };
             preOn.Click += (a, b) => { preVal = preOn.Checked ? 1 : 2; pickPre(); };
             f.Controls.Add(preOn);
@@ -8021,25 +10164,13 @@ class SettingsForm : Form
             preTip.SetToolTip(preOn, "勾上＝台词前面带「调度中心：」「警员：」这截名字；\r\n勾掉＝只显示台词本身，名字完全不画。");
 
             // 不透明度：这条副字幕条单独淡，不影响警用卡片
-            f.Controls.Add(Lbl("透明", 18, 208, 52));
-            var barA = new TrackBar { Left = 76, Top = 204, Width = 300, Height = 32, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = alphaVal };
-            var valA = new Label { Left = 386, Top = 208, Width = 112, AutoSize = false, Text = alphaVal + "%" };
+            f.Controls.Add(Lbl("副条透明度", 16, 128, 80));
+            var barA = new TrackBar { Left = 96, Top = 124, Width = 280, Height = 32, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = alphaVal };
+            var valA = new Label { Left = 386, Top = 128, Width = 112, AutoSize = false, Text = alphaVal + "%" };
             barA.ValueChanged += (a, b) => { alphaVal = Style.ClampAlpha(barA.Value); valA.Text = alphaVal + "%"; };
             f.Controls.Add(barA); f.Controls.Add(valA);
 
-            f.Controls.Add(Lbl("左右", 18, 128, 52));
-            var barX = new TrackBar { Left = 76, Top = 124, Width = 300, Height = 32, Minimum = -100, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = sxVal };
-            var valX = new Label { Left = 386, Top = 128, Width = 112, AutoSize = false, Text = ShiftWordX(sxVal) };
-            barX.ValueChanged += (a, b) => { sxVal = barX.Value; valX.Text = ShiftWordX(sxVal); prev.Invalidate(); };
-            f.Controls.Add(barX); f.Controls.Add(valX);
-
-            f.Controls.Add(Lbl("上下", 18, 172, 52));
-            var barY = new TrackBar { Left = 76, Top = 168, Width = 300, Height = 32, Minimum = -100, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = syVal };
-            var valY = new Label { Left = 386, Top = 172, Width = 112, AutoSize = false, Text = ShiftWordY(syVal) };
-            barY.ValueChanged += (a, b) => { syVal = barY.Value; valY.Text = ShiftWordY(syVal); prev.Invalidate(); };
-            f.Controls.Add(barY); f.Controls.Add(valY);
-
-            sizeBox.ValueChanged += (a, b) => { sizeVal = (int)sizeBox.Value; prev.Invalidate(); };
+            sizeBox.ValueChanged += (a, b) => { sizeVal = (int)sizeBox.Value; };
             colBtn.Click += (a, b) =>
             {
                 using (var dlg = new ColorDialog())
@@ -8049,52 +10180,12 @@ class SettingsForm : Form
                     if (dlg.ShowDialog(f) != DialogResult.OK) return;
                     colVal = dlg.Color;
                     SetSwatch(colBtn, colVal);
-                    prev.Invalidate();
                 }
             };
 
-            prev.Paint += (a, b) =>
-            {
-                var g = b.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-                g.Clear(Color.FromArgb(18, 18, 18));
-                // 上半截先画那条牌匾（卡片 + 频道色轨 + 徽标 + 频道字），下半截才是要调的字幕条，
-                // 这样一眼能看出两者的上下关系和间距
-                var plateRect = new RectangleF(8, 6, Math.Min(prev.Width - 16, 300 * s), 34 * s);
-                using (var card = new SolidBrush(Color.FromArgb(120, 26, 28, 32)))
-                    g.FillRectangle(card, plateRect);
-                using (var rail = new SolidBrush(Color.FromArgb(200, 96, 140, 190)))
-                    g.FillRectangle(rail, plateRect.X, plateRect.Y, 3 * s, plateRect.Height);
-                using (var badge = new SolidBrush(Color.FromArgb(60, 233, 224, 198)))
-                    g.FillRectangle(badge, plateRect.X + 8 * s, plateRect.Y + 7 * s, 84 * s, 20 * s);
-                using (var bf = new Font("Microsoft YaHei UI", 9f * s, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var bt = new SolidBrush(Color.FromArgb(233, 224, 198)))
-                    g.DrawString("调度中心", bf, bt, plateRect.X + 12 * s, plateRect.Y + 9 * s);
-                using (var pf = new Font("Microsoft YaHei UI", 10f * s, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var pt2 = new SolidBrush(Color.FromArgb(235, 235, 235)))
-                    g.DrawString("嫌疑车辆正沿滨海大道向北逃窜", pf, pt2, plateRect.X + 100 * s, plateRect.Y + 8 * s);
-                // 底纹，方便看清浅色字/深色字
-                using (var band = new SolidBrush(Color.FromArgb(48, 48, 48)))
-                    g.FillRectangle(band, 0, prev.Height / 2 + 30 * s, prev.Width, prev.Height - prev.Height / 2 - 30 * s);
-                // 预览也跟着「显示说话人前缀」开关走，不然勾掉后看不出变化
-                string sample = (preVal == 2 ? "" : "调度中心：") + "嫌疑车辆正沿滨海大道向北逃窜";
-                // 预览按真实字号的三分之二画，窗口塞得下又看得出大小差别
-                float fs = Math.Max(11, sizeVal * 0.66f) * s;
-                using (var fp = new Font("Microsoft YaHei UI", fs, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var tb = new SolidBrush(colVal))
-                using (var shb = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
-                {
-                    var sf2 = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-                    var r = new RectangleF(8, 44 * s, prev.Width - 16, prev.Height - 48 * s);
-                    g.DrawString(sample, fp, shb, new RectangleF(r.X, r.Y + 2f, r.Width, r.Height), sf2);
-                    g.DrawString(sample, fp, tb, r, sf2);
-                }
-            };
-
-            var okBtn = new Button { Text = "确定", Left = 386, Top = 430, Width = 116, Height = 30 };
-            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 430, Width = 116, Height = 30 };
-            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 430, Width = 120, Height = 30 };
+var okBtn = new Button { Text = "确定", Left = 386, Top = 258, Width = 116, Height = 30 };
+            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 258, Width = 116, Height = 30 };
+            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 258, Width = 120, Height = 30 };
             resetBtn2.Click += (a, b) =>
             {
                 sizeVal = 27; colVal = Color.FromArgb(250, 250, 250);
@@ -8103,10 +10194,8 @@ class SettingsForm : Form
                 preVal = 1; pickPre();   // 默认显示前缀，名字自动归一成短名
                 Style.PoliceExtraStack = true; pickStack();
                 sizeBox.Value = 27; SetSwatch(colBtn, colVal);
-                sideL2.Checked = false; sideC2.Checked = true; sideR2.Checked = false;
-                barX.Value = 0; barY.Value = 0; barA.Value = 100; valA.Text = "100%";
-                valX.Text = ShiftWordX(0); valY.Text = ShiftWordY(0);
-                prev.Invalidate();
+                sideL2.Checked = false; sideR2.Checked = false;   // 都不选 = 居中
+                barA.Value = 100; valA.Text = "100%";
             };
             okBtn.Click += (a, b) => { f.DialogResult = DialogResult.OK; };
             cancelBtn.Click += (a, b) => { f.DialogResult = DialogResult.Cancel; };
@@ -8114,7 +10203,7 @@ class SettingsForm : Form
             f.AcceptButton = okBtn;
             f.CancelButton = cancelBtn;
             ScaleAll(f, s);
-            f.ClientSize = new Size((int)(520 * s), (int)(480 * s));
+            f.ClientSize = new Size((int)(520 * s), (int)(320 * s));
 
             // 屏上实时预览：改字号/颜色/位置立刻反映到真的那条字幕上，取消就退回原值
             int oSize = Style.PoliceExtraSize;
@@ -8135,15 +10224,11 @@ class SettingsForm : Form
                 Style.PoliceExtraAlpha = alphaVal;
                 Style.SpeakerMode = preVal;
                 try { if (xh != null) { xh.ApplyStyle(); xh.RepositionExtra(); } } catch { }
-                prev.Invalidate();   // 预览里的前缀跟着开关变
             };
-            barX.ValueChanged += (a, b) => live();
-            barY.ValueChanged += (a, b) => live();
             barA.ValueChanged += (a, b) => live();
             sizeBox.ValueChanged += (a, b) => live();
             preOn.Click += (a, b) => live();
             sideL2.Click += (a, b) => live();
-            sideC2.Click += (a, b) => live();
             sideR2.Click += (a, b) => live();
             colBtn.Click += (a, b) => live();
             Hud.PreviewOwnerVisible = true;
@@ -8207,29 +10292,19 @@ class SettingsForm : Form
             var valO = new Label { Left = 386, Top = 62, Width = 112, AutoSize = false, Text = (outVal / 10f).ToString("0.0") + " px" };
             f.Controls.Add(barO); f.Controls.Add(valO);
 
-            f.Controls.Add(Lbl("透明", 18, 106, 52));
-            var barA = new TrackBar { Left = 76, Top = 102, Width = 300, Height = 32, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = alphaVal };
+            f.Controls.Add(Lbl("字幕透明度", 16, 106, 80));
+            var barA = new TrackBar { Left = 96, Top = 102, Width = 280, Height = 32, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = alphaVal };
             var valA = new Label { Left = 386, Top = 106, Width = 112, AutoSize = false, Text = alphaVal + "%" };
             f.Controls.Add(barA); f.Controls.Add(valA);
 
-            f.Controls.Add(Lbl("左右", 18, 150, 52));
-            var barX = new TrackBar { Left = 76, Top = 146, Width = 300, Height = 32, Minimum = -100, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = sxVal };
-            var valX = new Label { Left = 386, Top = 150, Width = 112, AutoSize = false, Text = ShiftWordX(sxVal) };
-            f.Controls.Add(barX); f.Controls.Add(valX);
-
-            f.Controls.Add(Lbl("上下", 18, 194, 52));
-            var barY = new TrackBar { Left = 76, Top = 190, Width = 300, Height = 32, Minimum = -100, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = syVal };
-            var valY = new Label { Left = 386, Top = 194, Width = 112, AutoSize = false, Text = ShiftWordY(syVal) };
-            f.Controls.Add(barY); f.Controls.Add(valY);
 
 
-
-            var okBtn = new Button { Text = "确定", Left = 386, Top = 238, Width = 116, Height = 30 };
-            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 238, Width = 116, Height = 30 };
-            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 238, Width = 120, Height = 30 };
+            var okBtn = new Button { Text = "确定", Left = 386, Top = 150, Width = 116, Height = 30 };
+            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 150, Width = 116, Height = 30 };
+            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 150, Width = 120, Height = 30 };
             resetBtn2.Click += (a, b) =>
             {
-                barS.Value = 100; barO.Value = 10; barA.Value = 100; barX.Value = 0; barY.Value = 0;
+                barS.Value = 100; barO.Value = 10; barA.Value = 100;
             };
             okBtn.Click += (a, b) => { f.DialogResult = DialogResult.OK; };
             cancelBtn.Click += (a, b) => { f.DialogResult = DialogResult.Cancel; };
@@ -8237,7 +10312,7 @@ class SettingsForm : Form
             f.AcceptButton = okBtn;
             f.CancelButton = cancelBtn;
             ScaleAll(f, s);
-            f.ClientSize = new Size((int)(520 * s), (int)(286 * s));
+            f.ClientSize = new Size((int)(520 * s), (int)(206 * s));
 
             int oScale = Style.PoliceCapScale, oOut10 = (int)Math.Round(Style.OutPoliceCap * 10f);
             int oAlpha2 = Style.PoliceCapAlpha, oSX = Style.PoliceCapShiftX, oSY = Style.PoliceCapShiftY;
@@ -8248,13 +10323,11 @@ class SettingsForm : Form
                 Style.PoliceCapAlpha = Style.ClampAlpha(alphaVal);
                 Style.PoliceCapShiftX = sxVal;
                 Style.PoliceCapShiftY = syVal;
-                try { if (Hud.PoliceHud != null) Hud.PoliceHud.ApplyStyle(); } catch { }
+                try { if (Hud.PoliceHud != null) Hud.PoliceHud.ApplyStyle(); if (Hud.PoliceCapHud != null) Hud.PoliceCapHud.ApplyStyle(); } catch { }
             };
             barS.ValueChanged += (a, b) => { scaleVal = barS.Value; valS.Text = scaleVal + "%（=卡片）"; live(); };
             barO.ValueChanged += (a, b) => { outVal = barO.Value; valO.Text = (outVal / 10f).ToString("0.0") + " px"; live(); };
             barA.ValueChanged += (a, b) => { alphaVal = Style.ClampAlpha(barA.Value); valA.Text = alphaVal + "%"; live(); };
-            barX.ValueChanged += (a, b) => { sxVal = barX.Value; valX.Text = ShiftWordX(sxVal); live(); };
-            barY.ValueChanged += (a, b) => { syVal = barY.Value; valY.Text = ShiftWordY(syVal); live(); };
 
             Hud.PreviewOwnerVisible = true;
             Hud.PreviewAdjust(false, true);
@@ -8264,7 +10337,7 @@ class SettingsForm : Form
             {
                 Style.PoliceCapScale = oScale; Style.OutPoliceCap = oOut10 / 10f;
                 Style.PoliceCapAlpha = oAlpha2; Style.PoliceCapShiftX = oSX; Style.PoliceCapShiftY = oSY;
-                try { if (Hud.PoliceHud != null) Hud.PoliceHud.ApplyStyle(); } catch { }
+                try { if (Hud.PoliceHud != null) Hud.PoliceHud.ApplyStyle(); if (Hud.PoliceCapHud != null) Hud.PoliceCapHud.ApplyStyle(); } catch { }
                 return;
             }
         }
@@ -8275,6 +10348,8 @@ class SettingsForm : Form
         Style.PoliceCapShiftX = sxVal;
         Style.PoliceCapShiftY = syVal;
         Style.Raise();
+        // 分离模式下这条在独立窗口里，改完得让它自己按新样式重画一次
+        try { if (Hud.PoliceCapHud != null) Hud.PoliceCapHud.ApplyStyle(); } catch { }
     }
 
     static void ScaleAll(Control parent, float s)
@@ -8313,16 +10388,122 @@ class SettingsForm : Form
         loading = false;
     }
 
+    // 歌词微调：复用「警用字幕调整」那套模态弹窗（确定/取消 + 屏上实时预览）
+    void OpenMusicAdjust()
+    {
+        float s = uiScale;
+        int oW = Style.MusicWidth, oT = Style.MusicTop;
+        int oA = Style.ClampAlpha(Style.MusicAlpha);
+        int oPA = Style.ClampAlpha(Style.MusicPrevAlpha);
+        int oTA = Style.ClampAlpha(Style.MusicTitleAlpha);
+        int oGap = Style.MusicGap, oArc = Style.MusicArc;
+
+        using (var f = new Form())
+        {
+            f.Text = "GtaSub · 歌词调整";
+            f.TopMost = true;
+            f.FormBorderStyle = FormBorderStyle.FixedDialog;
+            f.StartPosition = FormStartPosition.CenterParent;
+            f.MinimizeBox = false; f.MaximizeBox = false; f.ShowInTaskbar = false;
+            f.Font = new Font("Microsoft YaHei UI", 9f);
+
+            f.Controls.Add(Lbl("宽度", 18, 18, 52));
+            var barW = new TrackBar { Left = 76, Top = 14, Width = 300, Height = 32, Minimum = 12, Maximum = 45, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 3, Value = Math.Max(12, Math.Min(45, oW)) };
+            var valW = new Label { Left = 386, Top = 18, Width = 112, AutoSize = false, Text = barW.Value + "% 屏宽" };
+            f.Controls.Add(barW); f.Controls.Add(valW);
+
+            f.Controls.Add(Lbl("高低", 18, 58, 52));
+            var barT = new TrackBar { Left = 76, Top = 54, Width = 300, Height = 32, Minimum = 5, Maximum = 95, TickStyle = TickStyle.None, SmallChange = 1, LargeChange = 5, Value = Math.Max(5, Math.Min(95, oT)) };
+            var valT = new Label { Left = 386, Top = 58, Width = 112, AutoSize = false, Text = TopWord(barT.Value) };
+            f.Controls.Add(barT); f.Controls.Add(valT);
+
+            f.Controls.Add(Lbl("本句", 18, 98, 52));
+            var barA = new TrackBar { Left = 76, Top = 94, Width = 300, Height = 32, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = oA };
+            var valA = new Label { Left = 386, Top = 98, Width = 112, AutoSize = false, Text = oA + "%" };
+            f.Controls.Add(barA); f.Controls.Add(valA);
+
+            f.Controls.Add(Lbl("上下句", 18, 138, 52));
+            var barPA = new TrackBar { Left = 76, Top = 134, Width = 300, Height = 32, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = oPA };
+            var valPA = new Label { Left = 386, Top = 138, Width = 112, AutoSize = false, Text = oPA + "%" };
+            f.Controls.Add(barPA); f.Controls.Add(valPA);
+
+            f.Controls.Add(Lbl("歌名", 18, 178, 52));
+            var barTA = new TrackBar { Left = 76, Top = 174, Width = 300, Height = 32, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = oTA };
+            var valTA = new Label { Left = 386, Top = 178, Width = 112, AutoSize = false, Text = oTA + "%" };
+            f.Controls.Add(barTA); f.Controls.Add(valTA);
+
+            f.Controls.Add(Lbl("行距", 18, 218, 52));
+            var barG = new TrackBar { Left = 76, Top = 214, Width = 300, Height = 32, Minimum = -40, Maximum = 80, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = Math.Max(-40, Math.Min(80, oGap)) };
+            var valG = new Label { Left = 386, Top = 218, Width = 112, AutoSize = false, Text = GapWord(barG.Value) };
+            f.Controls.Add(barG); f.Controls.Add(valG);
+
+            f.Controls.Add(Lbl("弧度", 18, 258, 52));
+            var barR = new TrackBar { Left = 76, Top = 254, Width = 300, Height = 32, Minimum = 0, Maximum = 100, TickStyle = TickStyle.None, SmallChange = 5, LargeChange = 10, Value = Math.Max(0, Math.Min(100, oArc)) };
+            var valR = new Label { Left = 386, Top = 258, Width = 112, AutoSize = false, Text = barR.Value == 0 ? "关闭" : barR.Value + "%" };
+            f.Controls.Add(barR); f.Controls.Add(valR);
+
+            // 改值只动歌词这一块：把旧面板的滑块同步过去，再走 ApplyScope("music")，
+            // 跟原来拖内嵌滑块是同一条路，避免两套值打架
+            Action apply = () =>
+            {
+                loading = true;
+                musWidthBar.Value = barW.Value; musWidthVal.Text = barW.Value + "% 屏宽";
+                musTopBar.Value = barT.Value; musTopVal.Text = TopWord(barT.Value);
+                musAlphaBar.Value = barA.Value; musAlphaVal.Text = barA.Value + "%";
+                musPrevAlphaBar.Value = barPA.Value; musPrevAlphaVal.Text = barPA.Value + "%";
+                musTitleAlphaBar.Value = barTA.Value; musTitleAlphaVal.Text = barTA.Value + "%";
+                musGapBar.Value = barG.Value; musGapVal.Text = GapWord(barG.Value);
+                musArcBar.Value = barR.Value; musArcVal.Text = barR.Value == 0 ? "关闭" : barR.Value + "%";
+                loading = false;
+                ApplyScope("music");
+            };
+
+            barW.ValueChanged += (a, b) => { valW.Text = barW.Value + "% 屏宽"; apply(); };
+            barT.ValueChanged += (a, b) => { valT.Text = TopWord(barT.Value); apply(); };
+            barA.ValueChanged += (a, b) => { valA.Text = barA.Value + "%"; apply(); };
+            barPA.ValueChanged += (a, b) => { valPA.Text = barPA.Value + "%"; apply(); };
+            barTA.ValueChanged += (a, b) => { valTA.Text = barTA.Value + "%"; apply(); };
+            barG.ValueChanged += (a, b) => { valG.Text = GapWord(barG.Value); apply(); };
+            barR.ValueChanged += (a, b) => { valR.Text = barR.Value == 0 ? "关闭" : barR.Value + "%"; apply(); };
+
+            var okBtn = new Button { Text = "确定", Left = 386, Top = 300, Width = 116, Height = 30 };
+            var cancelBtn = new Button { Text = "取消", Left = 262, Top = 300, Width = 116, Height = 30 };
+            var resetBtn2 = new Button { Text = "恢复默认", Left = 18, Top = 300, Width = 120, Height = 30 };
+            resetBtn2.Click += (a, b) =>
+            {
+                barW.Value = 23; barT.Value = 48;
+                barA.Value = 100; barPA.Value = 45; barTA.Value = 55;
+                barG.Value = 0; barR.Value = 30;
+            };
+            okBtn.Click += (a, b) => { f.DialogResult = DialogResult.OK; };
+            cancelBtn.Click += (a, b) => { f.DialogResult = DialogResult.Cancel; };
+            f.Controls.Add(okBtn); f.Controls.Add(cancelBtn); f.Controls.Add(resetBtn2);
+            f.AcceptButton = okBtn; f.CancelButton = cancelBtn;
+            ScaleAll(f, s);
+            f.ClientSize = new Size((int)(520 * s), (int)(360 * s));
+
+            // 屏上实时预览：开着样例字幕，取消就退回原值
+            Hud.PreviewMusic(true);
+            var ok = f.ShowDialog(this) == DialogResult.OK;
+            Hud.PreviewMusic(false);
+            if (!ok)
+            {
+                Style.MusicWidth = oW; Style.MusicTop = oT;
+                Style.MusicAlpha = oA; Style.MusicPrevAlpha = oPA; Style.MusicTitleAlpha = oTA;
+                Style.MusicGap = oGap; Style.MusicArc = oArc;
+                try { var mh = MusicHud.Current; if (mh != null) mh.ApplyStyle(); } catch { }
+                return;
+            }
+            Style.Raise();
+        }
+    }
+
     // 位置微调是折叠的：展开时才把组撑高，并把下面的控件整体下推
     void LayoutPanels()
     {
         if (gsBox == null) return;
         float k = uiScale;
-        subShiftPanel.Visible = subPosOpen;
-        polShiftPanel.Visible = polPosOpen;
-        musPosPanel.Visible = musPosOpen;
-        subPosBtn.Text = subPosOpen ? "字幕微调 ▴" : "字幕微调 ▾";
-        polPosBtn.Text = polPosOpen ? "卡片微调 ▴" : "卡片微调 ▾";
+        // 卡片微调那块已经拆成面板上的常驻行，不再有展开/收起
         musPosBtn.Text = musPosOpen ? "歌词微调 ▴" : "歌词微调 ▾";
         enPanel.Visible = enOpen;
         if (enHintLbl != null)
@@ -8331,7 +10512,7 @@ class SettingsForm : Form
             enHintLbl.Text = enOpen ? "0 = 自动；描边 -1 = 跟中文同粗；颜色点选，右键恢复" : "0 = 自动：中文的 68%（歌词 65%）";
         }
         enToggle.Text = enOpen ? "收起 ▴" : "展开 ▾";
-        int gsH = subPosOpen ? 334 : 196, gmH = musPosOpen ? 302 : 136, gseH = enOpen ? 240 : 46, gpH = polPosOpen ? 318 : 212;
+        int gsH = 240, gmH = 162, gseH = enOpen ? 240 : 46, gpH = 268;
         gsBox.Height = (int)(gsH * k);
         gmBox.Top = (int)((12 + gsH + 8) * k);
         gmBox.Height = (int)(gmH * k);
@@ -8403,29 +10584,17 @@ class SettingsForm : Form
             f.Text = "GtaSub · 设置";
             f.FormBorderStyle = FormBorderStyle.FixedDialog;
             f.StartPosition = FormStartPosition.CenterParent;
-            f.MinimizeBox = false; f.MaximizeBox = false; f.ShowInTaskbar = false;
+            f.MinimizeBox = false; f.MaximizeBox = false; f.ShowInTaskbar = false; f.TopMost = true;
             f.Font = new Font("Microsoft YaHei UI", 9f);
 
-            var movers = new Control[] { autoGame, exitWithGame, runStartup, startupHint, hookCmd, hookHint, autoScale, checkLibs, gbBox, gdBox };
+            var movers = new Control[] { autoGame, exitWithGame, runStartup, hookCmd, checkLibs, gbBox, gdBox };
             var oldTop = new int[movers.Length];
             for (int i = 0; i < movers.Length; i++) oldTop[i] = movers[i].Top;
 
-            var topTip = new Label
-            {
-                Text = "三个开关各管一段，别当成互相替代：\n"
-                     + "① 开机自启 ＝ 登录 Windows 就在后台待命（常驻路线）\n"
-                     + "② 随游戏一起打开 ＝ 往启动器 cmd 写一行，开游戏时才拉起（跟游戏走路线）\n"
-                     + "①② 选一条即可。「跟随游戏启停」管的是它已经在跑之后：游戏起才显示并识别，游戏退就隐藏并停。",
-                Left = (int)(18 * s), Top = (int)(10 * s),
-                Width = (int)(544 * s), Height = (int)(66 * s), AutoSize = false,
-                Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.FromArgb(70, 70, 70)
-            };
-            f.Controls.Add(topTip);
-
             int[,] pos = new int[,] {
-                {18,82,520,26}, {18,110,520,26}, {18,138,552,26}, {38,162,540,18},
-                {18,188,552,26}, {38,212,540,18}, {18,238,552,26}, {18,266,552,26},
-                {6,300,572,240}, {6,604,572,50} };
+                {18,20,520,26}, {18,48,520,26}, {18,76,552,26},
+                {18,102,552,26}, {18,130,552,26},
+                {6,160,572,250}, {6,418,572,50} };
             for (int i = 0; i < movers.Length; i++)
             {
                 f.Controls.Add(movers[i]);
@@ -8433,23 +10602,17 @@ class SettingsForm : Form
                 movers[i].Bounds = new Rectangle((int)(pos[i,0] * s), (int)(pos[i,1] * s),
                                                  (int)(pos[i,2] * s), (int)(pos[i,3] * s));
             }
-            var ok = new Button { Text = "关闭", Left = (int)(18 * s), Top = (int)(668 * s), Width = (int)(120 * s), Height = (int)(30 * s) };
+            var ok = new Button { Text = "关闭", Left = (int)(18 * s), Top = (int)(592 * s), Width = (int)(120 * s), Height = (int)(30 * s) };
             ok.Click += (a, b) => f.DialogResult = DialogResult.OK;
             f.Controls.Add(ok);
             f.AcceptButton = ok; f.CancelButton = ok;
 
             // 游戏识别：认哪些进程算游戏在跑。第三方启动器（jaxe 及各站私有组）exe 名千奇百怪，
             // 让用户自己指定，或者按一次「取当前窗口」自动把前台进程名加进来
-            var gid = new GroupBox { Text = "游戏识别（跟随游戏启停靠这个名单）", Left = (int)(14 * s), Top = (int)(494 * s), Width = (int)(572 * s), Height = (int)(104 * s) };
+            var gid = new GroupBox { Text = "游戏识别（跟随游戏启停靠这个名单）", Left = (int)(14 * s), Top = (int)(476 * s), Width = (int)(572 * s), Height = (int)(104 * s) };
             var procLbl = new Label { Text = "进程名", Left = (int)(18 * s), Top = (int)(30 * s), Width = (int)(60 * s), Height = (int)(22 * s), AutoSize = false };
             var procBox = new TextBox { Left = (int)(82 * s), Top = (int)(26 * s), Width = (int)(302 * s), Text = Style.GameProcess ?? "" };
             var grabBtn = new Button { Text = "取当前窗口", Left = (int)(394 * s), Top = (int)(24 * s), Width = (int)(160 * s), Height = (int)(28 * s) };
-            var procHint = new Label
-            {
-                Text = "支持 * 通配、多个用逗号分隔。启动器名字对不上就切到游戏窗口点「取当前窗口」。",
-                Left = (int)(18 * s), Top = (int)(62 * s), Width = (int)(536 * s), Height = (int)(30 * s),
-                AutoSize = false, Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.Gray
-            };
             procBox.TextChanged += (a, b) => { Style.GameProcess = procBox.Text; };
             grabBtn.Click += (a, b) =>
             {
@@ -8463,9 +10626,8 @@ class SettingsForm : Form
                     if (it.Trim().Length > 0 && it.Trim().ToLowerInvariant() == pn.ToLowerInvariant()) has = true;
                 if (!has)
                     procBox.Text = cur + (cur.Length > 0 ? "," : "") + pn;
-                procHint.Text = "已加入：" + pn + "（当前名单：" + procBox.Text + "）";
             };
-            gid.Controls.Add(procLbl); gid.Controls.Add(procBox); gid.Controls.Add(grabBtn); gid.Controls.Add(procHint);
+            gid.Controls.Add(procLbl); gid.Controls.Add(procBox); gid.Controls.Add(grabBtn);
             f.Controls.Add(gid);
 
             // 每个开关都挂一条白话说明，鼠标停上去能看到“它是干嘛的、和别的什么关系”
@@ -8474,9 +10636,10 @@ class SettingsForm : Form
             tips.SetToolTip(exitWithGame, "游戏退出后顺手把 GtaSub 也关掉，不留在后台。\r\n下次开游戏靠「开机自启」或「随游戏一起打开」之一把它拉起来。");
             tips.SetToolTip(runStartup, "写 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run 一个 GtaSub 项：登录 Windows 后在后台待命。\r\n和「随游戏一起打开」二选一即可；exe 换过目录要重新勾一次。");
             tips.SetToolTip(hookCmd, "往当前启动器脚本（如 series-x.cmd）末尾写一行，开游戏时顺带拉起 GtaSub，平时不占后台。\r\n和「开机自启」二选一即可；启动器更新覆盖脚本后要重新勾。");
-            tips.SetToolTip(autoScale, "1920×1080 为基准，按屏幕分辨率自动换算字号，换显示器不用手调。");
             tips.SetToolTip(checkLibs, "启动时核对 GameSub 下的字幕库，缺哪路提示哪路；关掉＝不再提醒。");
-            f.ClientSize = new Size((int)(600 * s), (int)(716 * s));
+            tips.SetToolTip(procBox, "认哪些进程算游戏在跑：支持 * 通配，多个用逗号分隔。\r\n启动器名字对不上就切到游戏窗口点「取当前窗口」。");
+            tips.SetToolTip(grabBtn, "切到游戏窗口再点这里，自动把前台那个进程名加进名单。");
+            f.ClientSize = new Size((int)(600 * s), (int)(640 * s));
             // 弹出来就把焦点拿到本窗口、直接落在步长下拉上：
             // 窗口没激活时，第一次点击会被 Windows 吃掉只用来激活，看着就像“要点两下才展开”。
             f.Shown += (a, b) => { f.Activate(); };
@@ -8493,6 +10656,8 @@ class SettingsForm : Form
                 gbBox.Height = 0;
                 LayoutPanels();
             };
+            f.Shown += (s2, e2) => { Hud.SettingsOpen = true; Hud.SetCaptionsOnTop(false); };
+            f.FormClosed += (s2, e2) => { Hud.SettingsOpen = Visible; Hud.SetCaptionsOnTop(true); };
             f.ShowDialog(this);
         }
         Apply();
@@ -8535,6 +10700,12 @@ class SettingsForm : Form
         return "靠下 " + v + "%";
     }
 
+    static string GapWord(int v)
+    {
+        if (v == 0) return "默认";
+        return (v > 0 ? "松 +" : "紧 ") + v + "%";
+    }
+
     // 把 Style 的真实值刷回控件：F9 热键或外部改动后，开关不会再显示成旧状态
     // （否则用户点一下，界面看起来就是“弹回去”）
     void SyncScreenButtons()
@@ -8569,8 +10740,6 @@ class SettingsForm : Form
                 PaintEnColor(enColMusic, Style.EnColorMusic);
             }
             enExtra.Value = Clamp(enExtra, Style.EnPoliceExtra);
-            subPosVal = Style.SubPos == "top" ? "top" : "bottom";
-        subPosB.Checked = subPosVal != "top"; subPosT.Checked = subPosVal == "top";
             capOn.Checked = Style.CaptionsOn;
             if (preRadioCk != null) preRadioCk.Checked = Style.SpeakerModeMain != 2;
             if (preNpcCk != null) preNpcCk.Checked = Style.SpeakerModeNpc != 2;
@@ -8578,9 +10747,8 @@ class SettingsForm : Form
             if (npcTagLtr != null) npcTagLtr.Checked = Style.NpcTagStyle == 0;
             if (npcTagNum != null) npcTagNum.Checked = Style.NpcTagStyle == 1;
             brRadio.Checked = Style.BrRadio;
-        downmixCb.Checked = Style.Downmix;
             if (npcGainA != null) npcGainA.Checked = Style.NpcGain <= 0;
-            if (npcGainC != null) npcGainC.Checked = Style.NpcGain >= 2;
+            if (npcGainC != null) npcGainC.Checked = Style.NpcGain == 2;
             if (npcGainB != null) npcGainB.Checked = Style.NpcGain == 1;
             brNpc.Checked = Style.BrNpc;
             brPolice.Checked = Style.PoliceOn;
@@ -8590,10 +10758,12 @@ class SettingsForm : Form
             policeExtra.Checked = Style.PoliceExtra;
             polStatusOn.Checked = Style.PoliceStatusOn;
         polCapOn.Checked = Style.PoliceCapOn;
+            if (polCapSplitCk != null) polCapSplitCk.Checked = Style.PoliceCapSplit;
             
             musOn.Checked = Style.MusicOn;
             musEn.Checked = Style.MusicEn;
             musEnScroll.Checked = Style.MusicEnScroll;
+            if (musFixBox != null) musFixBox.Checked = Style.MusicFixedBox;
             if (hideEnCb != null) hideEnCb.Checked = Style.MusicEn;
             musSize.Value = Clamp(musSize, Style.MusicSize);
             musSideVal = Style.MusicSide == "right" ? "right" : "left";
@@ -8602,9 +10772,15 @@ class SettingsForm : Form
             musWidthVal.Text = musWidthBar.Value + "% 屏宽";
             musTopBar.Value = Math.Max(musTopBar.Minimum, Math.Min(musTopBar.Maximum, Style.MusicTop));
             musTopVal.Text = TopWord(musTopBar.Value);
+            if (musGapBar != null)
+            {
+                musGapBar.Value = Math.Max(musGapBar.Minimum, Math.Min(musGapBar.Maximum, Style.MusicGap));
+                musArcBar.Value = Math.Max(0, Math.Min(100, Style.MusicArc));
+                musArcVal.Text = musArcBar.Value == 0 ? "关闭" : musArcBar.Value + "%";
+                musGapVal.Text = GapWord(musGapBar.Value);
+            }
             autoGame.Checked = Style.AutoGame;
             exitWithGame.Checked = Style.ExitWithGame;
-            autoScale.Checked = Style.AutoScale;
             checkLibs.Checked = Style.CheckLibs;
             runStartup.Checked = IsStartupEnabled();
             hookCmd.Checked = HasHook(Style.LauncherCmd);
@@ -8721,11 +10897,12 @@ class SettingsForm : Form
         Style.AutoGame = true; Style.ExitWithGame = true;
         Style.MusicOn = true; Style.MusicEn = true;
         Style.MusicSize = 37; Style.MusicSide = "right"; Style.MusicEnScroll = true;
+        Style.MusicFixedBox = true; Style.MusicBoxLines = 3;
         Style.MusicColor = Color.FromArgb(0, 255, 128);
         Style.MusicPrevColor = Color.FromArgb(255, 255, 255);
         Style.MusicTitleColor = Color.FromArgb(255, 255, 255);
         Style.MusicWidth = 23; Style.MusicTop = 48;
-        subSize.Value = 27; enSize.Value = 0; subPosVal = "bottom"; subPosB.Checked = true; subPosT.Checked = false; capOn.Checked = true;
+        subSize.Value = 27; enSize.Value = 0; capOn.Checked = true;
         enLane.Value = 0; enMusic.Value = 0; enPlate.Value = 0; enExtra.Value = 0;
         enOutRadio.Value = -1; enOutPlate.Value = -1; enOutExtra.Value = -1; enOutLane.Value = -1; enOutMusic.Value = -1;
         enAlphaRadio.Value = 100; enAlphaPlate.Value = 100; enAlphaExtra.Value = 100; enAlphaLane.Value = 100; enAlphaMusic.Value = 100;
@@ -8733,12 +10910,21 @@ class SettingsForm : Form
         PaintEnColor(enColRadio, Color.Empty); PaintEnColor(enColPlate, Color.Empty); PaintEnColor(enColExtra, Color.Empty);
         PaintEnColor(enColLane, Color.Empty); PaintEnColor(enColMusic, Color.Empty);
         brRadio.Checked = true; brNpc.Checked = true; brPolice.Checked = true; brMusic.Checked = true;
-        downmixCb.Checked = true;
         Style.PoliceOn = true; Style.PoliceSize = 16; Style.PolicePos = "left";   // 100%
-        policeOn.Checked = true; policeSize.Value = 100; polSideVal = "left"; polSideL.Checked = true; polSideR.Checked = false;
+        Style.PoliceCardW = 0; Style.PoliceCardAlign = "left";
+        policeOn.Checked = true; policeSize.Value = 100; polSideVal = "left"; polSideL.Checked = true; polSideC.Checked = false; polSideR.Checked = false;
+        polCardAlignVal = "left"; if (polCardAlignL != null) { polCardAlignL.Checked = true; polCardAlignC.Checked = false; polCardAlignR.Checked = false; }
+        if (polCardW != null) polCardW.Value = 0;
         Style.PoliceExtra = false; Style.PoliceCapOn = true;
+        Style.PoliceCapSplit = false;
         Style.MultiLane = true;
         Style.EngineStep = 0.25; if (stepR025 != null) stepR025.Checked = true;
+        // 以下三项原先没写默认值：点「恢复默认」时 UI 不变、Style 也不变，等于点了没反应
+        Style.NpcGain = 0; if (npcGainA != null) npcGainA.Checked = true;                 // 宽松（本机固化值，engine.json 也是 -65）
+        Style.MusicOwnOnly = false; if (musOwn != null) musOwn.Checked = false;           // 只显示自己放的 = 关
+        Style.FocusKey = "RButton"; Style.FocusKeyCar = "";                               // 步行右键长按，车上同步行
+        if (focusKeyBox != null) focusKeyBox.Text = Style.FocusKey;
+        if (focusCarBox != null) focusCarBox.Text = "同步行";
         Style.OutRadio = 1f; Style.OutNpc = 1f; Style.OutPolice = 1f; Style.OutMusic = 1f;
         Style.OutPoliceCap = 1f; Style.PoliceCapScale = 100; Style.PoliceCapAlpha = 100;
         Style.PoliceCapShiftX = 0; Style.PoliceCapShiftY = 0;
@@ -8748,15 +10934,22 @@ class SettingsForm : Form
         policeExtra.Checked = false;
         Style.SubSide = "center"; subSideL.Checked = false; subSideR.Checked = false;
         Style.SubShiftX = 0; Style.SubShiftY = 0; Style.PoliceShiftX = 0; Style.PoliceShiftY = -30; Style.NpcShiftX = 0; Style.NpcShiftY = 0;
-        Style.AutoScale = true; autoScale.Checked = true;
+        Style.AutoScale = true;
         Style.CheckLibs = true; checkLibs.Checked = true;
         autoGame.Checked = true; exitWithGame.Checked = true;
-        subShiftX.Value = 0; subShiftY.Value = 0; polShiftX.Value = 0; polShiftY.Value = -30;
-        subShiftXVal.Text = ShiftWordX(0); subShiftYVal.Text = ShiftWordY(0);
-        polShiftXVal.Text = ShiftWordX(0); polShiftYVal.Text = ShiftWordY(-30);
+        if (npcAlphaBar2 != null) npcAlphaBar2.Value = 100;
+        if (npcAlphaVal2 != null) npcAlphaVal2.Text = "100%";
+        Style.NpcSide = "center"; Style.NpcPos = "bottom";
+        if (npcSideL2 != null) npcSideL2.Checked = false;
+        if (npcSideR2 != null) npcSideR2.Checked = false;
+        if (subAlphaBar != null) subAlphaBar.Value = 100;
+        if (subAlphaVal != null) subAlphaVal.Text = "100%";
+
         musOn.Checked = true; musEn.Checked = true; if (hideEnCb != null) hideEnCb.Checked = true; musSize.Value = 37; musSideVal = "right"; musSideR.Checked = true; musSideL.Checked = false;
         musWidthBar.Value = 23; musTopBar.Value = 48;
         musWidthVal.Text = "23% 屏宽"; musTopVal.Text = TopWord(48);
+        Style.MusicGap = 0; musGapBar.Value = 0; musGapVal.Text = GapWord(0);
+        Style.MusicArc = 30; musArcBar.Value = 30; musArcVal.Text = "30%";
         Style.SubAlpha = 100; Style.PoliceAlpha = 100; Style.MusicAlpha = 100; Style.PoliceExtraAlpha = 100;
         Style.MusicPrevAlpha = 100; Style.MusicTitleAlpha = 100;
         subAlphaBar.Value = 100; polAlphaBar.Value = 100; musAlphaBar.Value = 100;
@@ -8768,7 +10961,65 @@ class SettingsForm : Form
         Style.Raise();
     }
 
+    // 改完设置后的重画一律排到消息泵下一轮再干。
+    // 一张 4K 宽的字幕条位图就要几十毫秒，RefreshAll + RefreshPreview 串起来是 5~6 张，
+    // 直接在当前事件里跑，点一下按钮鼠标指针就会顿住——用户感知就是「点对齐鼠标都卡」。
+    bool redrawPending;
+    void QueueRedraw()
+    {
+        if (redrawPending) return;
+        redrawPending = true;
+        Action work = () =>
+        {
+            redrawPending = false;
+            try { Hud.RefreshAll(); } catch { }
+            try { Hud.RefreshPreview(); } catch { }
+        };
+        try
+        {
+            if (IsHandleCreated) BeginInvoke(work);
+            else { redrawPending = false; work(); }
+        }
+        catch { redrawPending = false; }
+    }
+
+    // 只重画某一块（拖透明度、字号这类滑块走这里）。按 scope 合并，同一帧里连拖多次只画一次。
+    // music 走歌词自己的 ApplyStyle，其余交给 Hud.RefreshScope。
+    readonly HashSet<string> pendingScopes = new HashSet<string>();
+    void QuickRefresh(string scope)
+    {
+        if (scope == "all") { QueueRedraw(); return; }
+        if (pendingScopes.Contains(scope)) return;
+        pendingScopes.Add(scope);
+        Action work = () =>
+        {
+            var sc = new List<string>(pendingScopes);
+            pendingScopes.Clear();
+            foreach (var s in sc)
+            {
+                try
+                {
+                    if (s == "music") { var mh = MusicHud.Current; if (mh != null) mh.ApplyStyle(); }
+                    else Hud.RefreshScope(s);
+                }
+                catch { }
+            }
+        };
+        try
+        {
+            if (IsHandleCreated) BeginInvoke(work);
+            else { pendingScopes.Clear(); work(); }
+        }
+        catch { pendingScopes.Clear(); }
+    }
+
     void Apply()
+    {
+        ApplyScope(null);
+    }
+
+    // scope = null 全量重画；main / npc / police / music 只重画那一块（拖滑块用）
+    void ApplyScope(string scope)
     {
         if (loading || applying) return;
         applying = true;
@@ -8782,7 +11033,7 @@ class SettingsForm : Form
             Style.EnAlphaRadio = (int)enAlphaRadio.Value; Style.EnAlphaPlate = (int)enAlphaPlate.Value;
             Style.EnAlphaExtra = (int)enAlphaExtra.Value; Style.EnAlphaLane = (int)enAlphaLane.Value;
             Style.EnAlphaMusic = (int)enAlphaMusic.Value;
-            if (subTarget == 0) Style.SubPos = subPosVal; else Style.NpcPos = subPosVal;
+            // 上下位置不再由面板写：用户在哪（布局模式拖的）就留在哪
             Style.CaptionsOn = capOn.Checked;
             Style.SpeakerModeMain = preRadioCk.Checked ? 1 : 2;
             Style.SpeakerModeNpc = preNpcCk.Checked ? 1 : 2;
@@ -8800,9 +11051,11 @@ class SettingsForm : Form
             // 点哪个都行，另一个跟着走（早先是 && 写回，结果一个没勾上就把另一个也按死，再也打不开）
             Style.PoliceOn = brPolice.Checked;
             Style.MusicOn = brMusic.Checked;
+            Style.MusicOwnOnly = musOwn.Checked;
             loading = true;
             policeOn.Checked = Style.PoliceOn; brPolice.Checked = Style.PoliceOn;
             musOn.Checked = Style.MusicOn; brMusic.Checked = Style.MusicOn;
+            musOwn.Checked = Style.MusicOwnOnly;
             loading = false;
             // 注意：这里不要再把 out*/字号 的值写回控件。早先写回的是 Style 里的旧值，
             // 结果用户点数字框上下箭头（或输入）后立刻被 Apply 改回原值，看起来「点了没反应」。
@@ -8819,40 +11072,57 @@ class SettingsForm : Form
             if (hideEnCb != null) hideEnCb.Checked = Style.MusicEn;
             loading = false;
             Style.MusicSize = (int)musSize.Value;
+            // 改「对齐」只换字贴哪边，面板本身留在原地：没拖过（没有锚点）时先把当前实际位置
+            // 固化成锚点，不然后面 wantL 一算就把整块歌词甩到屏幕另一侧
+            if (Style.MusicSide != musSideVal)
+            {
+                try
+                {
+                    var mh0 = MusicHud.Current;
+                    if (mh0 != null && !Style.FreeOf("music").HasValue && mh0.Width > 8)
+                        Style.SetFree("music", mh0.Left + mh0.Width / 2, mh0.Top + mh0.Height / 2);
+                }
+                catch { }
+            }
             Style.MusicSide = musSideVal;
             Style.MusicEnScroll = musEnScroll.Checked;
+            Style.MusicFixedBox = musFixBox.Checked;
             Style.MusicWidth = musWidthBar.Value;
             Style.MusicTop = musTopBar.Value;
+            if (musGapBar != null)
+            {
+                Style.MusicGap = musGapBar.Value;
+                musGapVal.Text = GapWord(Style.MusicGap);
+            }
+            if (musArcBar != null)
+            {
+                Style.MusicArc = musArcBar.Value;
+                musArcVal.Text = Style.MusicArc == 0 ? "关闭" : Style.MusicArc + "%";
+            }
             Style.AutoGame = autoGame.Checked;
             Style.ExitWithGame = exitWithGame.Checked;
-            Style.AutoScale = autoScale.Checked;
+            Style.AutoScale = true;
             Style.CheckLibs = checkLibs.Checked;
             Style.PoliceSize = Math.Max(8, Math.Min(48, (int)Math.Round(16f * (int)policeSize.Value / 100f)));
             Style.PolicePos = polSideVal;
+            Style.PoliceCardAlign = polCardAlignVal;
+            if (polCardW != null) Style.PoliceCardW = (int)polCardW.Value;
             Style.PoliceExtra = policeExtra.Checked;
             Style.PoliceStatusOn = polStatusOn.Checked;
         Style.PoliceCapOn = polCapOn.Checked;
+            Style.PoliceCapSplit = polCapSplitCk.Checked;
             
-            { string sv = subSideL.Checked ? "left" : (subSideR.Checked ? "right" : "center"); if (subTarget == 0) Style.SubSide = sv; else Style.NpcSide = sv; }
-            if (subTarget == 0)
-            {
-                Style.SubShiftX = subShiftX.Value;
-                Style.SubShiftY = subShiftY.Value;
-                Style.SubAlpha = Style.ClampAlpha(subAlphaBar.Value);
-            }
-            else
-            {
-                Style.NpcShiftX = subShiftX.Value;
-                Style.NpcShiftY = subShiftY.Value;
-                Style.NpcAlpha = Style.ClampAlpha(subAlphaBar.Value);
-            }
-            Style.PoliceShiftX = polShiftX.Value;
-            Style.PoliceShiftY = polShiftY.Value;
+            // 两组并列：电台和路人各自从自己的控件取值，谁也不覆盖谁
+            { string sv = subSideL.Checked ? "left" : (subSideR.Checked ? "right" : "center"); Style.SubSide = sv; }
+            { string sv2 = npcSideL2.Checked ? "left" : (npcSideR2.Checked ? "right" : "center"); Style.NpcSide = sv2; }
+            Style.SubAlpha = Style.ClampAlpha(subAlphaBar.Value);
+            if (npcAlphaBar2 != null) Style.NpcAlpha = Style.ClampAlpha(npcAlphaBar2.Value);
             Style.PoliceAlpha = Style.ClampAlpha(polAlphaBar.Value);
             Style.MusicAlpha = Style.ClampAlpha(musAlphaBar.Value);
             Style.MusicPrevAlpha = Style.ClampAlpha(musPrevAlphaBar.Value);
             Style.MusicTitleAlpha = Style.ClampAlpha(musTitleAlphaBar.Value);
-            if (subAlphaVal != null) subAlphaVal.Text = Style.ClampAlpha(subTarget == 0 ? Style.SubAlpha : Style.NpcAlpha) + "%";
+            if (subAlphaVal != null) subAlphaVal.Text = Style.ClampAlpha(Style.SubAlpha) + "%";
+            if (npcAlphaVal2 != null) npcAlphaVal2.Text = Style.ClampAlpha(Style.NpcAlpha) + "%";
             if (polAlphaVal != null) polAlphaVal.Text = Style.PoliceAlpha + "%";
             if (musAlphaVal != null) musAlphaVal.Text = Style.MusicAlpha + "%";
             if (musPrevAlphaVal != null) musPrevAlphaVal.Text = Style.MusicPrevAlpha + "%";
@@ -8860,8 +11130,10 @@ class SettingsForm : Form
             if (runStartup.Checked != IsStartupEnabled()) SetStartup(runStartup.Checked);
             Style.Raise();
             SyncScreenButtons();
-            Hud.RefreshAll();   // 立刻按新开关重画（关英文/改字号这类不用等下一句）
-            Hud.RefreshPreview();   // 改动可能把预览窗口藏了，还开着就贴回去
+            // 「与卡片分离」一勾/一取消就立刻生效：把字幕搬到独立那条（或收回卡片里）
+            try { if (Hud.PoliceHud != null) Hud.PoliceHud.SyncCapLane(); } catch { }
+            if (scope == null) QueueRedraw();   // 立刻按新开关重画，但不占住这次点击（见上面的说明）
+            else QuickRefresh(scope);
         }
         finally { applying = false; }
     }
@@ -8873,22 +11145,19 @@ class SettingsForm : Form
         loading = true;
         try
         {
-            int sx = subTarget == 0 ? Style.SubShiftX : Style.NpcShiftX;
-            int sy = subTarget == 0 ? Style.SubShiftY : Style.NpcShiftY;
-            int al = Style.ClampAlpha(subTarget == 0 ? Style.SubAlpha : Style.NpcAlpha);
-            if (subShiftX != null) subShiftX.Value = Math.Max(subShiftX.Minimum, Math.Min(subShiftX.Maximum, sx));
-            if (subShiftY != null) subShiftY.Value = Math.Max(subShiftY.Minimum, Math.Min(subShiftY.Maximum, sy));
+            int al = Style.ClampAlpha(Style.SubAlpha);
             if (subAlphaBar != null) subAlphaBar.Value = Math.Max(subAlphaBar.Minimum, Math.Min(subAlphaBar.Maximum, al));
-            if (subShiftXVal != null) subShiftXVal.Text = ShiftWordX(sx);
-            if (subShiftYVal != null) subShiftYVal.Text = ShiftWordY(sy);
             if (subAlphaVal != null) subAlphaVal.Text = al + "%";
-            string pv = subTarget == 0 ? Style.SubPos : Style.NpcPos;
-            string sv2 = subTarget == 0 ? Style.SubSide : Style.NpcSide;
-            subPosVal = pv == "top" ? "top" : "bottom";
-            if (subPosB != null) subPosB.Checked = subPosVal != "top";
-            if (subPosT != null) subPosT.Checked = subPosVal == "top";
-            if (subSideL != null) subSideL.Checked = sv2 == "left";
-            if (subSideR != null) subSideR.Checked = sv2 == "right";
+
+            // 路人那一套：各自读回自己的控件
+            int na = Style.ClampAlpha(Style.NpcAlpha);
+            if (npcAlphaBar2 != null) npcAlphaBar2.Value = Math.Max(npcAlphaBar2.Minimum, Math.Min(npcAlphaBar2.Maximum, na));
+            if (npcAlphaVal2 != null) npcAlphaVal2.Text = na + "%";
+
+            if (subSideL != null) subSideL.Checked = Style.SubSide == "left";
+            if (subSideR != null) subSideR.Checked = Style.SubSide == "right";
+            if (npcSideL2 != null) npcSideL2.Checked = Style.NpcSide == "left";
+            if (npcSideR2 != null) npcSideR2.Checked = Style.NpcSide == "right";
         }
         finally { loading = was; }
     }
@@ -8917,7 +11186,9 @@ class SettingsForm : Form
 
 static class Program
 {
-    public const string Ver = "1.5.9";   // 版本号：发出去之后更新只换 exe，这里能看出对方跑的是哪版
+    public const string Ver = "1.6.0";   // 版本号：发出去之后更新只换 exe，这里能看出对方跑的是哪版
+    // 引擎 resources.json 的绝对路径：客户端要拿它旁边的 npc/speaker_keys.json
+    public static string ResourcesFile = "";
 
     static string Get(Dictionary<string, string> ini, string k, string dflt)
     {
@@ -8996,7 +11267,11 @@ static class Program
         try
         {
             if (string.IsNullOrEmpty(resourcesPath) || !File.Exists(resourcesPath)) return "";
-            double db = gain <= 0 ? -65.0 : (gain >= 2 ? -50.0 : -57.0);
+            double db = gain <= 0 ? -65.0 : (gain == 2 ? -50.0 : -57.0);
+            // 宽松档单独回调灵敏度：匹配窗口拉回 2.2 秒、句尾延续 1.8 秒，
+            // 远处小声/断续的话才凑得够票数。标准、严格保持紧设定（治「走远还续写」的代价只在宽松档放回来）。
+            double win = gain <= 0 ? 2.2 : 1.75;
+            double coast = gain <= 0 ? 1.8 : 1.0;
             string dir = Path.GetDirectoryName(resourcesPath);
             var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
             var doc = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(resourcesPath, Encoding.UTF8));
@@ -9005,6 +11280,8 @@ static class Program
             var arr = ro as System.Collections.IEnumerable;
             if (arr == null) return "";
             string val = db.ToString("0.#", CultureInfo.InvariantCulture);
+            string winVal = win.ToString("0.##", CultureInfo.InvariantCulture);
+            string coastVal = coast.ToString("0.##", CultureInfo.InvariantCulture);
             foreach (var o in arr)
             {
                 var d = o as Dictionary<string, object>;
@@ -9018,6 +11295,8 @@ static class Program
                 string bak = f2 + ".bak-silence";
                 if (!File.Exists(bak)) { try { File.WriteAllText(bak, txt, new UTF8Encoding(false)); } catch { } }
                 string nt = Regex.Replace(txt, "\"silence_db\"\\s*:\\s*-?[0-9.]+", "\"silence_db\": " + val);
+                nt = Regex.Replace(nt, "\"window\"\\s*:\\s*[0-9.]+", "\"window\": " + winVal);
+                nt = Regex.Replace(nt, "\"coast\"\\s*:\\s*[0-9.]+", "\"coast\": " + coastVal);
                 if (nt != txt) { File.WriteAllText(f2, nt, new UTF8Encoding(false)); done.Add(id); }
             }
         }
@@ -9262,15 +11541,20 @@ static class Program
         ini["sub_color"] = Style.ToHex(Style.SubColor);
         ini["speaker_color"] = Style.ToHex(Style.SpeakerColor);
         ini["music"] = Style.MusicOn ? "on" : "off";
+        ini["music_own"] = Style.MusicOwnOnly ? "on" : "off";
         ini["music_en"] = Style.MusicEn ? "on" : "off";
         ini["music_size"] = Style.MusicSize.ToString(CultureInfo.InvariantCulture);
         ini["music_side"] = Style.MusicSide;
         ini["music_en_scroll"] = Style.MusicEnScroll ? "on" : "off";
+        ini["music_fixedbox"] = Style.MusicFixedBox ? "on" : "off";
+        ini["music_box_lines"] = Style.MusicBoxLines.ToString(CultureInfo.InvariantCulture);
         ini["music_color"] = Style.ToHex(Style.MusicColor);
         ini["music_prev_color"] = Style.ToHex(Style.MusicPrevColor);
         ini["music_title_color"] = Style.ToHex(Style.MusicTitleColor);
         ini["music_width"] = Style.MusicWidth.ToString(CultureInfo.InvariantCulture);
         ini["music_top"] = Style.MusicTop.ToString(CultureInfo.InvariantCulture);
+        ini["music_gap"] = Style.MusicGap.ToString(CultureInfo.InvariantCulture);
+        ini["music_arc"] = Style.MusicArc.ToString(CultureInfo.InvariantCulture);
         ini["auto_game"] = Style.AutoGame ? "on" : "off";
         ini["exit_with_game"] = Style.ExitWithGame ? "on" : "off";
         ini["auto_scale"] = Style.AutoScale ? "on" : "off";
@@ -9290,11 +11574,13 @@ static class Program
         ini["police"] = Style.PoliceOn ? "on" : "off";
         ini["br_radio"] = Style.BrRadio ? "on" : "off";
         ini["br_npc"] = Style.BrNpc ? "on" : "off";
-        ini["downmix"] = Style.Downmix ? "on" : "off";
         ini["police_size"] = Style.PoliceSize.ToString(CultureInfo.InvariantCulture);
         ini["police_side"] = Style.PolicePos;
+        ini["police_card_w"] = Style.PoliceCardW.ToString(CultureInfo.InvariantCulture);
+        ini["police_card_align"] = Style.PoliceCardAlign;
         ini["police_status"] = Style.PoliceStatusOn ? "on" : "off";
             ini["police_cap"] = Style.PoliceCapOn ? "on" : "off";
+        ini["cap_split"] = Style.PoliceCapSplit ? "on" : "off";
         ini["police_extra"] = Style.PoliceExtra ? "on" : "off";
         ini["police_extra_stack"] = Style.PoliceExtraStack ? "on" : "off";
         
@@ -9302,6 +11588,8 @@ static class Program
         ini["engine_step_radio"] = Style.EngineStepRadio.ToString("0.##", CultureInfo.InvariantCulture);
         ini["npc_gain"] = Style.NpcGain.ToString(CultureInfo.InvariantCulture);
         ini["npc_lock_key"] = Style.NpcLockKey;
+        ini["focus_key"] = Style.FocusKey;
+        ini["focus_key_car"] = Style.FocusKeyCar;
         ini["out_radio"] = Style.OutRadio.ToString(CultureInfo.InvariantCulture);
         ini["out_npc"] = Style.OutNpc.ToString(CultureInfo.InvariantCulture);
         ini["out_police"] = Style.OutPolice.ToString(CultureInfo.InvariantCulture);
@@ -9349,7 +11637,7 @@ static class Program
                 ini["free_" + lk] = fp.Value.X.ToString(CultureInfo.InvariantCulture) + "," + fp.Value.Y.ToString(CultureInfo.InvariantCulture);
             else ini.Remove("free_" + lk);
             int[] eg = Style.EdgeOf(lk);
-            if (eg != null) ini["edge_" + lk] = eg[0] + "," + eg[1] + "," + eg[2];
+            if (eg != null) ini["edge_" + lk] = eg[0] + "," + eg[1] + "," + eg[2] + (eg[3] > 0 ? "," + eg[3] : "");
             else ini.Remove("edge_" + lk);
             int zm = Style.ZoomOf(lk);
             if (zm != 100) ini["zoom_" + lk] = zm.ToString(CultureInfo.InvariantCulture);
@@ -9442,11 +11730,13 @@ static class Program
         bool musicTest = false;
         bool policeTest = false;
         bool laneTest = false;
+        bool pallTest = false;
         bool laneShortTest = false;
         bool expireTest = false;
         bool previewTest = false;
         bool musFlashTest = false;
         bool layoutTest = false;
+        bool layCycle = false;
         foreach (var a in args)
         {
             if (a == "--console") hud = false;
@@ -9473,6 +11763,9 @@ static class Program
             else if (a == "--previewtest") { hud = true; previewTest = true; }
             else if (a == "--mustest") { hud = true; musicTest = true; musFlashTest = true; }
             else if (a == "--layouttest") { hud = true; laneTest = true; layoutTest = true; }
+            else if (a == "--layonly") { hud = true; layoutTest = true; }   // 只进布局截图，不带 laneTest（laneTest 会强制打开警用额外条）
+            else if (a == "--laycycle") { hud = true; layCycle = true; }   // 进布局再退出，验证样例条有没有残留
+            else if (a == "--palltest") { hud = true; pallTest = true; }
             else if (a == "--version")
             {
                 Console.WriteLine("GtaSub " + Ver);
@@ -9545,25 +11838,41 @@ static class Program
         Style.EnLane = int.Parse(Get(ini, "en_lane_size", "0"), CultureInfo.InvariantCulture);
         Style.EnMusic = int.Parse(Get(ini, "en_music_size", "0"), CultureInfo.InvariantCulture);
         Style.MusicOn = Get(ini, "music", "on") != "off";
+        Style.MusicOwnOnly = Get(ini, "music_own", "off") == "on";
         Style.MusicEn = Get(ini, "music_en", "on") != "off";
         Style.CaptionsOn = Get(ini, "subs", "on") != "off";
         Style.MusicSize = int.Parse(Get(ini, "music_size", "37"), CultureInfo.InvariantCulture);
         Style.MusicSide = Get(ini, "music_side", "right");
         Style.MusicEnScroll = Get(ini, "music_en_scroll", "on") != "off";
+        Style.MusicFixedBox = Get(ini, "music_fixedbox", "on") != "off";
+        try { Style.MusicBoxLines = int.Parse(Get(ini, "music_box_lines", "3"), CultureInfo.InvariantCulture); } catch { Style.MusicBoxLines = 3; }
+        if (Style.MusicBoxLines < 1 || Style.MusicBoxLines > 3) Style.MusicBoxLines = 3;
         Style.MusicColor = Style.Parse(Get(ini, "music_color", "#00FF80"), Color.FromArgb(0, 255, 128));
         // 上下行/歌名颜色没配过就按本行色派生，保持和旧版观感一致
         Style.MusicPrevColor = Style.Parse(Get(ini, "music_prev_color", "#FFFFFF"), Color.FromArgb(255, 255, 255));
         Style.MusicTitleColor = Style.Parse(Get(ini, "music_title_color", "#FFFFFF"), Color.FromArgb(255, 255, 255));
         Style.MusicWidth = int.Parse(Get(ini, "music_width", "23"), CultureInfo.InvariantCulture);
         Style.MusicTop = int.Parse(Get(ini, "music_top", "48"), CultureInfo.InvariantCulture);
+        try { Style.MusicGap = int.Parse(Get(ini, "music_gap", "0"), CultureInfo.InvariantCulture); } catch { Style.MusicGap = 0; }
+        if (Style.MusicGap < -40) Style.MusicGap = -40;
+        if (Style.MusicGap > 80) Style.MusicGap = 80;
+        try { Style.MusicArc = int.Parse(Get(ini, "music_arc", "30"), CultureInfo.InvariantCulture); } catch { Style.MusicArc = 30; }
+        if (Style.MusicArc < 0) Style.MusicArc = 0;
+        if (Style.MusicArc > 100) Style.MusicArc = 100;
         Style.PoliceOn = Get(ini, "police", "on") != "off";
         Style.BrRadio = Get(ini, "br_radio", "on") != "off";
         Style.BrNpc = Get(ini, "br_npc", "on") != "off";
-        Style.Downmix = Get(ini, "downmix", "on") != "off";
+        Style.Downmix = true;   // 智能下混固定开启（选项已删）
         try { Style.PoliceSize = int.Parse(Get(ini, "police_size", "16"), CultureInfo.InvariantCulture); } catch { Style.PoliceSize = 16; }
         Style.PolicePos = Get(ini, "police_side", "left");
+        if (Style.PolicePos != "left" && Style.PolicePos != "right" && Style.PolicePos != "center") Style.PolicePos = "left";
+        Style.PoliceCardW = LoadI(ini, "police_card_w", 0);
+        if (Style.PoliceCardW < 0) Style.PoliceCardW = 0; if (Style.PoliceCardW > 800) Style.PoliceCardW = 800;
+        Style.PoliceCardAlign = Get(ini, "police_card_align", "left");
+        if (Style.PoliceCardAlign != "left" && Style.PoliceCardAlign != "right" && Style.PoliceCardAlign != "center") Style.PoliceCardAlign = "left";
         Style.PoliceStatusOn = Get(ini, "police_status", "on") == "on";
         Style.PoliceCapOn = Get(ini, "police_cap", "on") == "on";
+        Style.PoliceCapSplit = Get(ini, "cap_split", "off") == "on";
         Style.PoliceExtra = Get(ini, "police_extra", "off") == "on";
         Style.PoliceExtraStack = Get(ini, "police_extra_stack", "on") == "on";
         Style.MultiLane = true;   // 不再给开关，固定多路
@@ -9578,6 +11887,9 @@ static class Program
         Style.NpcGain = LoadI(ini, "npc_gain", 1);
         string npcLockCfg = Get(ini, "npc_lock_key", "Shift+F12");
         if (!string.IsNullOrEmpty(npcLockCfg)) Style.NpcLockKey = npcLockCfg;
+        string focusCfg = Get(ini, "focus_key", "RButton");
+        if (!string.IsNullOrEmpty(focusCfg)) Style.FocusKey = focusCfg;
+        Style.FocusKeyCar = Get(ini, "focus_key_car", "");
         if (Style.NpcGain < 0) Style.NpcGain = 0;
         if (Style.NpcGain > 2) Style.NpcGain = 2;
         // 描边粗细：没配过就是 1px（跟老版本观感一致）
@@ -9636,12 +11948,15 @@ static class Program
             if (ik.StartsWith("edge_"))
             {
                 var ep = kv.Value.Split(',');
-                int el, et, ew;
-                if (ep.Length == 3 &&
+                int el, et, ew, eh = 0;
+                if ((ep.Length == 3 || ep.Length == 4) &&
                     int.TryParse(ep[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out el) &&
                     int.TryParse(ep[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out et) &&
                     int.TryParse(ep[2].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out ew))
-                    Style.SetEdge(lk, el, et, ew);
+                {
+                    if (ep.Length == 4) int.TryParse(ep[3].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out eh);
+                    Style.SetEdge(lk, el, et, ew, eh);
+                }
             }
             else if (ik.StartsWith("free_"))
             {
@@ -9679,6 +11994,7 @@ static class Program
             }
         }
 
+        ResourcesFile = resources;
         bool useRes = resources.Length > 0 && File.Exists(resources);
         List<string> libProblems = new List<string>();
         string libSummary = "";
@@ -9722,7 +12038,7 @@ static class Program
 
         Style.AutoGame = Get(ini, "auto_game", "on") != "off";
         Style.ExitWithGame = Get(ini, "exit_with_game", "on") == "on";
-        Style.AutoScale = Get(ini, "auto_scale", "on") != "off";
+        Style.AutoScale = true;                     // 固定打开：按屏幕分辨率自动缩放，不再做开关
         Style.LauncherCmd = Get(ini, "launcher_cmd", "");
         Style.HookWanted = Get(ini, "hook_on", "off") == "on";
         // 启动器更新（larp 换版本）会整个覆盖 series-x.cmd，把挂钩行冲掉：勾过就自动补回去
@@ -9827,7 +12143,7 @@ static class Program
             }
             Say("  采集 : WASAPI 回环 " + info);
             Say("  设备 : " + lp.DevName);
-        Say("  多声道 : " + (Style.Downmix ? "本机下混成单声道（杜比/空间音效对策，默认）" : "原样多声道交给引擎（1.5.5 老行为）"));
+        Say("  多声道 : 本机按声道能量智能下混成单声道（固定开启，杜比/空间音效对策）");
             // 把所有活动输出设备列出来：出问题时把这几行发过来就能判断是不是抓错了设备
             try
             {
@@ -9971,10 +12287,25 @@ static class Program
                     try { hudRef.BeginInvoke((Action)(() => hudRef.ShowCaption(src, tr, until, label, vk))); } catch { }
                 };
             }
-            var musRef = mh;
-            if (musRef != null)
+            // 歌词面板这时候还没建（在下面的 hud 初始化里），不能直接订阅；
+            // 用一个短周期定时器等它建好再挂上，否则 music 事件永远没人接
             {
-                w.OnMusic += d => { try { musRef.BeginInvoke((Action)(() => musRef.SetMusic(d))); } catch { } };
+                var wr = w;
+                System.Threading.Timer th2 = null;
+                th2 = new System.Threading.Timer(delegate(object st)
+                {
+                    try
+                    {
+                        var mm3 = MusicHud.Current;
+                        if (mm3 == null) return;
+                        if (th2 != null) th2.Dispose();
+                        wr.OnMusic += d =>
+                        {
+                            try { mm3.BeginInvoke((Action)(() => mm3.SetMusic(d))); } catch { }
+                        };
+                    }
+                    catch { }
+                }, null, 400, 400);
             }
             {
                 var pr = Hud.PoliceHud;
@@ -10186,7 +12517,8 @@ static class Program
                 try { if (ph == null || !ph.PreviewForce) ph.SetVisible(false); } catch { }
                 try { if (xph == null || !xph.PreviewForce) xph.SetVisible(false); } catch { }
                 try { Hud.ApplyLanes(); } catch { }
-                try { mh.PanelVisible = false; } catch { }
+                // 歌词跟 HUD 一起收；歌没了 SetMusic(null) 自己也会收
+                try { if (mh != null) mh.PanelVisible = false; } catch { }
             };
             Action showHud = () =>
             {
@@ -10195,10 +12527,10 @@ static class Program
                 try { ph.SetVisible(Style.CaptionsOn && (Style.PoliceOn || ph.PreviewForce)); } catch { }
                 try { xph.SetVisible(Style.CaptionsOn && ((Style.PoliceOn && Style.PoliceExtra) || xph.PreviewForce)); } catch { }
                 try { Hud.ApplyLanes(); } catch { }
-                try { mh.PanelVisible = Style.MusicOn; } catch { }
+                try { if (mh != null) mh.PanelVisible = Style.MusicOn && mh.HasSong; } catch { }
             };
             var settings = new SettingsForm();
-            settings.VisibleChanged += (s2, e2) => { Hud.SettingsOpen = settings.Visible; };
+            settings.VisibleChanged += (s2, e2) => { Hud.SettingsOpen = settings.Visible; Hud.SetCaptionsOnTop(!settings.Visible); };
             settings.FormClosed += (s2, e2) => { Hud.SettingsOpen = false; };
             Action showSettings = () =>
             {
@@ -10209,7 +12541,9 @@ static class Program
                     if (!settings.Visible) settings.Show();
                     // 每次都重新居中，避免被 SW_RESTORE 挪到边上
                     var scr = Style.ScrBounds();
-                    settings.Location = new Point((scr.Width - settings.Width) / 2, (scr.Height - settings.Height) / 2);
+                    // 兜底：万一屏幕矩形还是异常（0x0），别把面板算到屏幕外
+                    if (scr.Width <= 1 || scr.Height <= 1) scr = Screen.PrimaryScreen.Bounds;
+                    settings.Location = new Point(scr.X + (scr.Width - settings.Width) / 2, scr.Y + (scr.Height - settings.Height) / 2);
                     settings.Activate();
                     Win32.SetForegroundWindow(settings.Handle);
                     Win32.SetWindowPos(settings.Handle, Win32.HWND_TOPMOST, 0, 0, 0, 0,
@@ -10350,9 +12684,12 @@ static class Program
             {
                 try
                 {
+                    // 演示同样要看得见：游戏不在也先把 HUD 放出来，关掉演示时再还原
+                    if (!Hud.DemoActive) { Hud.DemoPrevHidden = Hud.UserHidden; Hud.UserHidden = false; }
                     if (Hud.DemoActive)                    // 已经在演示：这一下就是关
                     {
                         Hud.DemoActive = false;
+                        Hud.UserHidden = Hud.DemoPrevHidden;   // 还原演示前的收起状态（游戏不在时回到「不显示」）
                         Hud.DemoUntilUs = 0;
                         Hud.DemoPush = true;
                         try
@@ -10375,9 +12712,10 @@ static class Program
                                 if (ex == null) continue;
                                 try { ex.PreviewForce = false; ex.ShowCaption("", "", 0); ex.SetVisible(false); } catch { }
                             }
-                            if (mh != null) { try { mh.PanelVisible = false; if (!Hud.MusicPreviewOn) mh.SetMusic(null); } catch { } }
+                            if (mh != null) { try { Hud.StopMusicDemo(); Hud.MusicPreviewOn = false; mh.PanelVisible = Style.MusicOn && mh.realMusic != null && !Hud.UserHidden; mh.SetMusic(mh.realMusic); } catch { } }
                         }
                         finally { Hud.DemoPush = false; }
+                        Hud.StopDemoFill();
                         Hud.Log("preview all: off");
                         return;
                     }
@@ -10398,18 +12736,21 @@ static class Program
                         if (ph != null)
                         {
                             ph.PreviewForce = true;
-                            ph.EnterDemoStatus();       // 只在开场喂一次假状态，之后不再反复重设，免得状态卡一帧一帧闪
+                            ph.EnterDemoStatus();       // 只在开场喂一次假状态，之后由 StartDemoFill 一步步往上加
                             ph.SetVisible(true);
+                            Hud.StartDemoFill();
                         }
                     }
                     catch { }
                     try
                     {
-                        if (mh != null && Style.MusicOn)
+                        if (mh != null)
                         {
+                            Hud.MusicPreviewOn = true;
                             mh.PanelVisible = true;
-                            mh.SetMusic(Program.DemoMusic(1));
+                            mh.SetMusic(Program.DemoMusic(1), true);   // preview：不写真实快照，也不被「只显自己放的歌」挡掉
                             mh.ApplyStyle();
+                            Hud.StartMusicDemo();                      // 演示里也要换句，才看得到滚动
                         }
                     }
                     catch { }
@@ -10491,7 +12832,18 @@ static class Program
                 catch (Exception ex) { Hud.Log("preview all failed: " + ex.Message); }
             };
             var timer = new System.Windows.Forms.Timer { Interval = 100 };
-            timer.Tick += (s, e) => { h.Tick(); if (ph != null) ph.Tick(); if (xph != null) xph.Tick(); Hud.TickLanes(); Hud.TickExtras(); };
+            timer.Tick += (s, e) =>
+            {
+                // 布局里正拖着条：先别跑周期刷新。这几下每 100ms 会把几条 4K 位图整块重建，
+                // 手被带得一顿一顿，歌词的滚动定时器也跟着排不上队。松手当帧会补一次全量重画。
+                if (Hud.LayoutEdit && System.Windows.Forms.Control.MouseButtons != MouseButtons.None)
+                {
+                    // 字幕条先不刷（位置归手管），歌词该滚还得滚
+                    if (mh != null) { try { mh.Tick(); } catch { } }
+                    return;
+                }
+                h.Tick(); if (ph != null) ph.Tick(); if (xph != null) xph.Tick(); Hud.TickLanes(); Hud.TickExtras(); Hud.DiagStuck(); Hud.SweepStale();
+            };
             timer.Start();
             if (dump) Hud.DumpNext = true;
             if (previewTest)
@@ -10546,6 +12898,23 @@ static class Program
                         + "\"cues\":[{\"index\":7,\"start_seconds\":0.0,\"end_seconds\":6.0,"
                         + "\"original\":\"Every single chain you break tonight becomes a part of who you are and where you go from here\","
                         + "\"translation\":\"你今晚挣断的每一道锁链，都会成为你的一部分\"}]}}";
+                }
+                // --musicwrap：上句 / 本句都是长中文（都会折成两行），用来看多行时的排版
+                if (Array.IndexOf(args, "--musicwrap") >= 0)
+                {
+                    long wk = Worker.NowUs();
+                    json = "{\"event\":\"music\",\"music\":{\"title\":\"Wrap Layout Test\",\"artist\":\"GtaSub\","
+                        + "\"audio_id\":\"wrap\",\"instrumental\":false,\"current_index\":11,"
+                        + "\"position_seconds\":0.6,\"playout_us\":" + wk + ",\"valid_until_us\":" + until + ","
+                        + "\"cues\":[{\"index\":10,\"start_seconds\":0.0,\"end_seconds\":5.0,"
+                        + "\"original\":\"If you love somebody, you have to learn to let them fly away\","
+                        + "\"translation\":\"若你爱一个人就要学会放手让他飞向远方\"},"
+                        + "{\"index\":11,\"start_seconds\":5.0,\"end_seconds\":12.0,"
+                        + "\"original\":\"Because love is not about locking someone inside your own little world\","
+                        + "\"translation\":\"因为爱不是把对方锁在自己的世界里不让他出去\"},"
+                        + "{\"index\":12,\"start_seconds\":12.0,\"end_seconds\":20.0,"
+                        + "\"original\":\"One day you will understand what these words really mean\","
+                        + "\"translation\":\"总有一天你会明白这句话真正的意思\"}]}}";
                 }
                 var ser = new JavaScriptSerializer();
                 var pobj = ser.Deserialize<Dictionary<string, object>>(json);
@@ -10812,7 +13181,69 @@ static class Program
                 };
                 lt.Start();
             }
-            bool seenGame = false;
+            if (layCycle)
+            {
+                var c1 = new System.Windows.Forms.Timer { Interval = 2500 };
+                c1.Tick += (s8, e8) =>
+                {
+                    c1.Stop(); c1.Dispose();
+                    try { Hud.ToggleLayout(); Hud.Log("laycycle in"); } catch (Exception ex8) { Hud.Log("laycycle in fail " + ex8.Message); }
+                    var c2 = new System.Windows.Forms.Timer { Interval = 4000 };
+                    c2.Tick += (s9, e9) =>
+                    {
+                        c2.Stop(); c2.Dispose();
+                        try { Hud.ToggleLayout(); Hud.Log("laycycle out"); } catch (Exception ex9) { Hud.Log("laycycle out fail " + ex9.Message); }
+                        int pass = 0;
+                        var c3 = new System.Windows.Forms.Timer { Interval = 2000 };
+                        c3.Tick += (s10, e10) =>
+                        {
+                            pass++;
+                            try
+                            {
+                                var bb = Style.ScrBounds();
+                                using (var bmp2 = new Bitmap(bb.Width, bb.Height))
+                                {
+                                    using (var g2 = Graphics.FromImage(bmp2)) g2.CopyFromScreen(bb.Location, Point.Empty, bb.Size);
+                                    bmp2.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "laycycle-" + pass + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                                }
+                                Hud.Log("laycycle shot " + pass);
+                            }
+                            catch (Exception ex10) { Hud.Log("laycycle shot fail " + ex10.Message); }
+                            if (pass >= 2) { c3.Stop(); c3.Dispose(); }
+                        };
+                        c3.Start();
+                    };
+                    c2.Start();
+                };
+                c1.Start();
+            }
+            if (pallTest)
+            {
+                var pt = new System.Windows.Forms.Timer { Interval = 2500 };
+                pt.Tick += (s6, e6) =>
+                {
+                    pt.Stop(); pt.Dispose();
+                    try { Hud.FirePreviewAll(); Hud.Log("palltest fired"); } catch (Exception ex6) { Hud.Log("palltest fail " + ex6.Message); }
+                    var ps = new System.Windows.Forms.Timer { Interval = 3500 };
+                    ps.Tick += (s7, e7) =>
+                    {
+                        ps.Stop(); ps.Dispose();
+                        try
+                        {
+                            var b3 = Style.ScrBounds();
+                            using (var b4 = new Bitmap(b3.Width, b3.Height))
+                            {
+                                using (var g4 = Graphics.FromImage(b4)) g4.CopyFromScreen(b3.Location, Point.Empty, b3.Size);
+                                b4.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pall-test.png"), System.Drawing.Imaging.ImageFormat.Png);
+                            }
+                            Hud.Log("palltest shot saved");
+                        }
+                        catch (Exception ex7) { Hud.Log("palltest shot fail " + ex7.Message); }
+                    };
+                    ps.Start();
+                };
+                pt.Start();
+            }            bool seenGame = false;
             int absentSec = 0;
             long lastTryUs = 0;
             bool failHinted = false;
@@ -11204,15 +13635,16 @@ static class Program
                 bool scriptHost = IsScriptHost(n);   // python.exe 这类宿主永远不是游戏本体
                 foreach (var cand in names)
                 {
-                    if (NameHit(n, cand)) { Style.GameHwnd = SafeHwnd(p); NoteGameHit(n); return true; }
+                    if (NameHit(n, cand)) { Style.GameHwnd = SafeHwnd(p); Hud.Log("[跟随] 命中依据 进程名 " + n + " 含 " + cand); NoteGameHit(n); return true; }
                     // 有些启动器 exe 名是随机串（jaxe / 各站私有组），改按所在目录匹配一次
-                    if (!scriptHost && path.Length > 0 && NameHit(path, cand) && cand.Length >= 4) { Style.GameHwnd = SafeHwnd(p); NoteGameHit(n); return true; }
+                    if (!scriptHost && path.Length > 0 && NameHit(path, cand) && cand.Length >= 4) { Style.GameHwnd = SafeHwnd(p); Hud.Log("[跟随] 命中依据 路径 " + path + " 含 " + cand); NoteGameHit(n); return true; }
                 }
                 string title = p.MainWindowTitle;
                 if (!string.IsNullOrEmpty(title) && titles.Count > 0 && !IsDeskApp(n) && IsBigWindow(p.MainWindowHandle))
                     foreach (var cand in titles)
                         if (cand.Length >= 4 && title.IndexOf(cand, StringComparison.OrdinalIgnoreCase) >= 0)
                         {
+                            Hud.Log("[跟随] 命中依据 标题「" + title + "」含「" + cand + "」进程 " + n);
                             Style.GameHwnd = SafeHwnd(p); NoteGameHit(n);   // 字幕贴游戏所在那块屏要用
                             return true;
                         }
@@ -11269,9 +13701,12 @@ static class Program
             case "textinputhost": case "applicationframehost": case "shellexperiencehost":
             case "searchhost": case "startmenuexperiencehost": case "widgetservice":
             case "lockapp": case "systemsettings": case "taskmgr": case "doubao":
+            case "weixin": case "wechatappex": case "wechatwebview":
+            case "dingtalk": case "wps": case "wpp": case "et":
                 return true;
         }
-        return n.IndexOf("overlay", StringComparison.OrdinalIgnoreCase) >= 0;
+        return n.IndexOf("overlay", StringComparison.OrdinalIgnoreCase) >= 0
+            || n.IndexOf("browser", StringComparison.OrdinalIgnoreCase) >= 0;   // qmbrowser 这类变体也算浏览器
     }
 
     static bool IsBigWindow(IntPtr h)
