@@ -2200,6 +2200,31 @@ class Hud : Form
         foreach (var x in ExtraLanes) if (x != null && !seen.Contains(x)) { seen.Add(x); yield return x; }
     }
 
+    // 演示（Shift+F6）每开一次就新建一个「逐句新增」定时器，关闭时按这张表全停：
+    // 以前只停 DemoTimer 那一个引用，连按几次后旧定时器还在往字幕条里喂样例。
+    public static readonly List<System.Windows.Forms.Timer> DemoTimers = new List<System.Windows.Forms.Timer>();
+
+    // 演示收尾：所有窗口统一撤样例 + 重画一次。
+    // 以前按「主条 / npc / npc2 / 副条」名单清，lane_npc、lane_npc2、lane_cap 不在名单里，
+    // 演示关掉后它们还挂着上一句，框和字都不走，只能重启程序。
+    public static void ClearDemoAll()
+    {
+        var all = new List<Hud>();
+        foreach (var x in AllHuds()) all.Add(x);
+        if (PoliceCapHud != null) all.Add(PoliceCapHud);
+        var seen = new List<Hud>();
+        foreach (var x in all)
+        {
+            if (x == null || seen.Contains(x)) continue;
+            seen.Add(x);
+            try { x.PreviewForce = false; } catch { }
+            try { x.ShowCaption("", "", 0); } catch { }
+            try { x.SetVisible(false); } catch { }
+            try { x.SyncVisibleFromStyle(); } catch { }
+            try { x.Render(); } catch { }
+        }
+    }
+
     void SetClickThrough(bool through)
     {
         try
@@ -2340,6 +2365,9 @@ class Hud : Form
             foreach (var x in Lanes) { if (x != null) { x.PreviewForce = false; try { x.ShowCaption("", "", 0); } catch { } } }
             // 布局里给副条 2、3 喂的样例也得撤掉，否则它们挂着假句子，真字幕反而推不进来
             foreach (var x in ExtraLanes) { if (x != null) { x.PreviewForce = false; try { x.ShowCaption("", "", 0); } catch { } } }
+            // 上面两份名单只覆盖主条 / npc / 副条，lane_npc、lane_npc2、lane_cap 这些独立窗口
+            // 不在里面，退出布局后它们还挂着样例（框也一起留着）。这里统一清一遍并重画。
+            ClearDemoAll();
         }
         // 退出布局不能只 SetClickThrough + Render：Render 只换位图，既不动 z-order，
         // 也不改「这条到底该不该显示」的逻辑开关。布局里拖过框之后，真字幕再来时
@@ -12695,23 +12723,15 @@ static class Program
                         try
                         {
                             if (Hud.DemoTimer != null) { try { Hud.DemoTimer.Stop(); Hud.DemoTimer.Dispose(); } catch { } Hud.DemoTimer = null; }
-                            try { h.PreviewForce = false; h.ShowCaption("", "", 0); } catch { }
-                            for (int li = 0; li < 3; li++)
-                            {
-                                var ln = Hud.Lane(li == 0 ? "npc" : (li == 1 ? "npc2" : "npc3"));
-                                if (ln == null) continue;
-                                try { ln.PreviewForce = false; ln.ShowCaption("", "", 0); ln.SetVisible(false); } catch { }
-                            }
-                            // 演示收尾不能硬 SetVisible(false)：那会把「该显示」也一起关掉，
-                            // 之后只有手动开关一次才回来。按设置重算一遍。
-                            if (ph != null) { try { ph.PreviewForce = false; ph.ClearDemoStatus(); ph.ReleaseStatusAlive(); ph.ShowCaption("", "", 0); ph.SyncVisibleFromStyle(); } catch { } }
-                            if (xph != null) { try { xph.PreviewForce = false; xph.ShowCaption("", "", 0); xph.SyncVisibleFromStyle(); } catch { } }
-                            for (int ei = 0; ei < Hud.ExtraLanes.Count; ei++)
-                            {
-                                var ex = Hud.ExtraLanes[ei];
-                                if (ex == null) continue;
-                                try { ex.PreviewForce = false; ex.ShowCaption("", "", 0); ex.SetVisible(false); } catch { }
-                            }
+                            // 连按几次 F6 会留下多个「逐句新增」定时器：以前只停最后那一个引用，
+                            // 旧定时器还在往里喂样例，关掉演示后字和框照样往外冒。这里全停掉。
+                            foreach (var t in Hud.DemoTimers) { try { t.Stop(); t.Dispose(); } catch { } }
+                            Hud.DemoTimers.Clear();
+                            if (ph != null) { try { ph.ClearDemoStatus(); ph.ReleaseStatusAlive(); } catch { } }
+                            // 布局还开着：关演示不能把布局样例也撤了，否则只剩一排空框。把布局样例补回来。
+                            // 不在布局里才做全清（lane_npc / lane_npc2 / lane_cap 也在内），避免残留。
+                            if (Hud.LayoutEdit) { try { Hud.PreviewAdjust(true, true); } catch { } }
+                            else Hud.ClearDemoAll();
                             if (mh != null) { try { Hud.StopMusicDemo(); Hud.MusicPreviewOn = false; mh.PanelVisible = Style.MusicOn && mh.realMusic != null && !Hud.UserHidden; mh.SetMusic(mh.realMusic); } catch { } }
                         }
                         finally { Hud.DemoPush = false; }
@@ -12827,6 +12847,7 @@ static class Program
                     };
                     tp.Start();
                     Hud.DemoTimer = tp;
+                    Hud.DemoTimers.Add(tp);
                     Hud.Log("preview all: on (逐句新增)");
                 }
                 catch (Exception ex) { Hud.Log("preview all failed: " + ex.Message); }
