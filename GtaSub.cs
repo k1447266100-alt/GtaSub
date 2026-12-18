@@ -286,6 +286,20 @@ class Loopback : IDisposable
     bool stereoFold;                    // 2 声道端点的杜比/HRTF 适配：左右折叠成单声道
     float sfSignR = 1f;                 // 右声道极性（反相时翻成 -1，锁存避免来回跳）
     int sfAntiCnt;                      // 连续判定反相的包数
+    // ---- 指定声道截取（DualSense 4 声道只取 0/1，丢弃 2/3 触觉反馈）----
+    public int[] PickChannels;          // 非空 = 只处理这些 0-based 输入声道并转单声道
+    bool pickMono;
+    int[] pickIdx;
+    float[] pickW;
+    public string PickNote = "";        // 实际采用的声道/丢弃说明
+    public string Origin = "";          // "系统" / "手柄"（日志与来源标记）
+    public bool LegacyRec = true;       // 仅系统路参与 --rec 旧录音（static 资源不能两路共用）
+    public WavTap Tap;                  // 调试：处理后 16k 单声道写 WAV
+    public SpeechVad Vad;               // 独立 VAD 断句探针（只做分段统计，不阻塞送引擎）
+    public volatile bool Disconnected;  // 端点失效 / 拔出 / 连续读取失败
+    public string LastError = "";
+    long lastPacketTicks;
+    int errCount;
     // 人声高通（去杜比/Atmos 带来的低频轰鸣），二阶 RBJ，固定 60 Hz
     double hpB0, hpB1, hpB2, hpA1, hpA2;
     double hpX1, hpX2;
@@ -381,6 +395,9 @@ class Loopback : IDisposable
     public bool Open(IMMDevice dev, out string info)
     {
         info = null;
+        Disconnected = false;
+        LastError = "";
+        errCount = 0;
         try
         {
             Guid iid = new Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
@@ -403,7 +420,51 @@ class Loopback : IDisposable
             // 人声已经被 HRTF 打散到左右两侧、加了早期反射、左右还带相位差，原样交给识别端同样"听不清"。
             // 所以 2 ch 也要折叠成单声道：同相相加、反相翻极性、只有一侧有声时把那一侧提起来。
             stereoFold = Style.Downmix && Style.StereoFold && channels == 2;
-            if (downmix || stereoFold)
+            pickMono = PickChannels != null && PickChannels.Length > 0;
+            PickNote = "";
+            pickIdx = null; pickW = null;
+            if (pickMono)
+            {
+                // 指定声道截取（DualSense 扬声器）：只保留 PickChannels 里的声道（默认 0,1），
+                // 其余（4 声道时的 2,3 触觉震动）彻底丢弃，不进混音、不做下混权重。
+                var picked = new List<int>();
+                var bad = new List<int>();
+                for (int k = 0; k < PickChannels.Length; k++)
+                {
+                    int ci = PickChannels[k];
+                    if (ci < 0 || ci >= channels) { bad.Add(ci); continue; }
+                    if (!picked.Contains(ci)) picked.Add(ci);
+                }
+                string note = "";
+                if (picked.Count == 0)
+                {
+                    int lim = Math.Min(2, channels);
+                    for (int c = 0; c < lim; c++) picked.Add(c);
+                    note = "配置声道越界(" + JoinInts(PickChannels) + ")，回退 " + JoinInts(picked.ToArray());
+                }
+                else if (bad.Count > 0) note = "配置声道越界已忽略 " + JoinInts(bad.ToArray());
+                pickIdx = picked.ToArray();
+                pickW = new float[pickIdx.Length];
+                float pw = 1f / pickIdx.Length;
+                for (int k = 0; k < pickIdx.Length; k++) pickW[k] = pw;
+                outCh = 1; ChannelMask = 4;
+                downmix = false; stereoFold = false;
+                string drop = "";
+                if (channels > pickIdx.Length)
+                {
+                    var unused = new List<int>();
+                    for (int c = 0; c < channels; c++) if (Array.IndexOf(pickIdx, c) < 0) unused.Add(c);
+                    if (unused.Count > 0) drop = "，丢弃声道 " + JoinInts(unused.ToArray());
+                }
+                PickNote = (note.Length > 0 ? note + "；" : "") + "只取声道 " + JoinInts(pickIdx) + drop;
+                voiceHp = Style.VoiceHp;
+                if (voiceHp)
+                {
+                    DesignHighpass(srcRate, 60.0, out hpB0, out hpB1, out hpB2, out hpA1, out hpA2);
+                    hpX1 = hpX2 = 0;
+                }
+            }
+            else if (downmix || stereoFold)
             {
                 outCh = 1;
                 ChannelMask = 4;
@@ -461,10 +522,12 @@ class Loopback : IDisposable
             try { devId = null; dev.GetId(out devId); } catch { devId = null; }
             FmtDesc = string.Format("{0} ch, {1} Hz, {2} bit", channels, srcRate, fmt.wBitsPerSample);
             LastLoudUs = Worker.NowUs();
+            lastPacketTicks = Stopwatch.GetTimestamp();
             info = string.Format("{0} ch, {1} Hz, {2} bit{3}{4}{5}", channels, srcRate, fmt.wBitsPerSample,
                                  srcRate > OutRate + 1000 ? "，抗混叠 6.8k" : "",
                                  downmix ? "，已按声道能量自适应下混成单声道" : "",
-                                 stereoFold ? "，左右已折叠成单声道（杜比/HRTF 适配）" : "");
+                                 stereoFold ? "，左右已折叠成单声道（杜比/HRTF 适配）" : "")
+                   + (pickMono ? "，" + PickNote : "");
             return true;
         }
         catch (Exception ex)
@@ -509,6 +572,175 @@ class Loopback : IDisposable
             }
         }
         catch { return ""; }
+    }
+
+    static void ReleaseCom(object o)
+    {
+        try { if (o != null && Marshal.IsComObject(o)) Marshal.ReleaseComObject(o); } catch { }
+    }
+
+    static string JoinInts(int[] a)
+    {
+        if (a == null || a.Length == 0) return "";
+        var sb = new StringBuilder();
+        for (int i = 0; i < a.Length; i++) { if (i > 0) sb.Append(','); sb.Append(a[i]); }
+        return sb.ToString();
+    }
+
+    // 配置里的声道索引列表（"0,1" / "0 1" / "0;1"）；留空或非法回退默认 [0,1]
+    public static int[] ParseChannelList(string s)
+    {
+        var list = new List<int>();
+        if (!string.IsNullOrEmpty(s))
+        {
+            foreach (var part in s.Split(new char[] { ',', ';', ' ', '|', '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int v;
+                if (int.TryParse(part.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out v)
+                    && v >= 0 && v < 16 && !list.Contains(v)) list.Add(v);
+            }
+        }
+        if (list.Count == 0) return new int[] { 0, 1 };
+        return list.ToArray();
+    }
+
+    public class RenderDevInfo
+    {
+        public string Id = "", Name = "";
+        public int Channels, Rate;
+        public bool IsDefault;
+    }
+
+    // 只枚举「活动输出端点」（dataFlow=0 eRender）——麦克风等输入端点是 dataFlow=1，
+    // 这里绝不会被列进来，从根上避免误匹配 DualSense 麦克风。
+    public static List<RenderDevInfo> EnumerateRenderDevices()
+    {
+        var list = new List<RenderDevInfo>();
+        IMMDeviceEnumerator en = null;
+        IMMDeviceCollection col = null;
+        try
+        {
+            en = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+            string defId = null;
+            IMMDevice dd = null;
+            try
+            {
+                if (en.GetDefaultAudioEndpoint(0, 1, out dd) == 0 && dd != null) dd.GetId(out defId);
+            }
+            catch { }
+            finally { ReleaseCom(dd); }
+            if (en.EnumAudioEndpoints(0, 1, out col) != 0 || col == null) return list;
+            int n = 0;
+            if (col.GetCount(out n) != 0) return list;
+            for (int i = 0; i < n; i++)
+            {
+                IMMDevice d = null;
+                try
+                {
+                    if (col.Item(i, out d) != 0 || d == null) continue;
+                    var ri = new RenderDevInfo();
+                    try { d.GetId(out ri.Id); } catch { }
+                    ri.Name = DeviceName(d);
+                    ri.IsDefault = !string.IsNullOrEmpty(defId) && defId == ri.Id;
+                    object o = null;
+                    try
+                    {
+                        Guid iid = new Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
+                        if (d.Activate(ref iid, 1, IntPtr.Zero, out o) == 0 && o != null)
+                        {
+                            var cl = (IAudioClient)o;
+                            IntPtr pf;
+                            if (cl.GetMixFormat(out pf) == 0 && pf != IntPtr.Zero)
+                            {
+                                var fmt = (WAVEFORMATEX)Marshal.PtrToStructure(pf, typeof(WAVEFORMATEX));
+                                ri.Channels = fmt.nChannels; ri.Rate = (int)fmt.nSamplesPerSec;
+                                try { Marshal.FreeCoTaskMem(pf); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                    finally { ReleaseCom(o); }
+                    list.Add(ri);
+                }
+                finally { ReleaseCom(d); }
+            }
+        }
+        catch { }
+        finally { ReleaseCom(col); ReleaseCom(en); }
+        return list;
+    }
+
+    public static List<string> DescribeRenderDevices()
+    {
+        var lines = new List<string>();
+        try
+        {
+            var list = EnumerateRenderDevices();
+            for (int i = 0; i < list.Count; i++)
+            {
+                var r = list[i];
+                lines.Add(string.Format("[{0}] {1} | {2} 声道 | {3} Hz{4}",
+                    i + 1, (r.Name ?? "").Length > 0 ? r.Name : "(无名称)", r.Channels, r.Rate,
+                    r.IsDefault ? " | 系统默认输出" : ""));
+            }
+            if (lines.Count == 0) lines.Add("(未检测到任何活动输出回环端点)");
+        }
+        catch (Exception ex) { lines.Add("(枚举失败: " + ex.Message + ")"); }
+        return lines;
+    }
+
+    // 按关键词（大小写不敏感）在活动输出端点里找 DualSense 回环；不会碰输入/麦克风端点。
+    public static bool FindRenderDevice(string keywords, out RenderDevInfo found, out string note)
+    {
+        found = null; note = "";
+        var kws = new List<string>();
+        if (!string.IsNullOrEmpty(keywords))
+            foreach (var p in keywords.Split(new char[] { ',', ';', '|' }, StringSplitOptions.RemoveEmptyEntries))
+                if (p.Trim().Length > 0) kws.Add(p.Trim().ToLowerInvariant());
+        if (kws.Count == 0) { kws.Add("dualsense"); kws.Add("wireless controller"); }
+        var list = EnumerateRenderDevices();
+        int best = -999;
+        foreach (var r in list)
+        {
+            string low = (r.Name ?? "").ToLowerInvariant();
+            bool hit = false;
+            for (int i = 0; i < kws.Count; i++) if (low.IndexOf(kws[i], StringComparison.Ordinal) >= 0) { hit = true; break; }
+            if (!hit) continue;
+            int score = 0;
+            if (low.IndexOf("dualsense", StringComparison.Ordinal) >= 0) score += 8;
+            if (low.IndexOf("wireless controller", StringComparison.Ordinal) >= 0) score += 4;
+            if (r.Channels >= 4) score += 6;   // 4 声道 = 扬声器(0,1)+触觉(2,3) 的典型布局，优先
+            if (low.IndexOf("headphone", StringComparison.Ordinal) >= 0 || low.IndexOf("headset", StringComparison.Ordinal) >= 0
+                || low.IndexOf("耳机", StringComparison.Ordinal) >= 0) score -= 5;
+            if (r.IsDefault) score -= 1;
+            if (score > best) { best = score; found = r; }
+        }
+        if (found == null)
+        {
+            note = "活动输出端点 " + list.Count + " 个，均不匹配 [" + string.Join(",", kws.ToArray()) + "]";
+            return false;
+        }
+        note = found.Name + "（" + found.Channels + " 声道 / " + found.Rate + " Hz）";
+        return true;
+    }
+
+    public bool OpenById(string id, out string info)
+    {
+        info = null;
+        IMMDeviceEnumerator en = null;
+        IMMDevice d = null;
+        try
+        {
+            en = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+            if (string.IsNullOrEmpty(id) || en.GetDevice(id, out d) != 0 || d == null)
+            {
+                info = "端点已不存在（可能已拔出）";
+                return false;
+            }
+            return Open(d, out info);
+        }
+        catch (Exception ex) { info = ex.Message; return false; }
+        finally { ReleaseCom(en); }   // devRef 在 Open 里保留一份引用，不在这里释放 d
     }
 
     public static List<IMMDevice> ActiveDevices()
@@ -641,6 +873,7 @@ class Loopback : IDisposable
         int ch = outCh;
         float[] dmAmp = null, dmMix = null, dmTmp = null, dmTgt = null, dmSign = null;   // 智能下混用的临时缓冲
         int inCh = channels;
+        int stateTick = 0;
 
         // 抗混叠：先在原采样率上低通到 6.8k，再插值降到 16k
         bool antialias = srcRate > OutRate + 1000 && inCh <= 8;
@@ -654,22 +887,64 @@ class Loopback : IDisposable
             fs2 = new double[ch * 3];
         }
 
+        try
+        {
         while (running)
         {
-            if (RecSeconds > 0 && !recOpened)
+            if (LegacyRec && RecSeconds > 0 && !recOpened)
             {
                 recLimit = (long)RecSeconds * OutRate;
                 OpenRec();
             }
+            // 端点被拔掉/失效时 GetState 会立刻变成非 ACTIVE（1），不能只等读包报错
+            stateTick++;
+            if (stateTick >= 160 && devRef != null)
+            {
+                stateTick = 0;
+                try
+                {
+                    uint st;
+                    if (devRef.GetState(out st) == 0 && st != 1)
+                    {
+                        LastError = "端点状态 " + st + "（设备断开/停用）";
+                        Disconnected = true;
+                        break;
+                    }
+                }
+                catch { }
+            }
             uint packet;
             int hr = capture.GetNextPacketSize(out packet);
-            if (hr != 0) { Thread.Sleep(10); continue; }
+            if (hr != 0)
+            {
+                errCount++;
+                if (errCount >= 30)
+                {
+                    LastError = "GetNextPacketSize 0x" + hr.ToString("X8");
+                    Disconnected = true;
+                    break;
+                }
+                Thread.Sleep(10); continue;
+            }
             if (packet == 0) { Thread.Sleep(5); continue; }
+            errCount = 0;
 
             while (packet > 0)
             {
                 IntPtr data; uint frames; uint flags; ulong dp, qp;
-                if (capture.GetBuffer(out data, out frames, out flags, out dp, out qp) != 0) break;
+                int hb = capture.GetBuffer(out data, out frames, out flags, out dp, out qp);
+                if (hb != 0)
+                {
+                    errCount++;
+                    if (errCount >= 30)
+                    {
+                        LastError = "GetBuffer 0x" + hb.ToString("X8");
+                        Disconnected = true;
+                    }
+                    break;
+                }
+                errCount = 0;
+                lastPacketTicks = Stopwatch.GetTimestamp();
                 int n = (int)frames * channels;
                 if (n > scratch.Length) { scratch = new float[n * 2]; shrt = new short[n * 2]; }
 
@@ -684,10 +959,23 @@ class Loopback : IDisposable
 
                 // 记一下这一包有多响：看门狗靠它区分"没采到数据"和"采到了但是静音"
                 float pk = 0f;
-                for (int i = 0; i < n; i++)
+                if (pickMono && pickIdx != null)
                 {
-                    float a = scratch[i] < 0 ? -scratch[i] : scratch[i];
-                    if (a > pk) pk = a;
+                    for (int f2 = 0; f2 < frames; f2++)
+                        for (int k = 0; k < pickIdx.Length; k++)
+                        {
+                            float v = scratch[f2 * inCh + pickIdx[k]];
+                            float a = v < 0 ? -v : v;
+                            if (a > pk) pk = a;
+                        }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        float a = scratch[i] < 0 ? -scratch[i] : scratch[i];
+                        if (a > pk) pk = a;
+                    }
                 }
                 Peak = pk;
                 if (pk > 0.002f) LastLoudUs = Worker.NowUs();
@@ -815,7 +1103,33 @@ class Loopback : IDisposable
                 for (int f = 0; f < frames; f++)
                 {
                     int b = f * inCh;
-                    if (downmix)
+                    if (pickMono && pickIdx != null)
+                    {
+                        // DualSense：只把指定声道（默认 0,1）相加成单声道，2,3 触觉声道完全不参与
+                        double x = 0;
+                        for (int k = 0; k < pickIdx.Length; k++) x += pickW[k] * scratch[b + pickIdx[k]];
+                        if (x > 0.95) x = 0.95 + 0.05 * Math.Tanh((x - 0.95) * 20);
+                        else if (x < -0.95) x = -0.95 - 0.05 * Math.Tanh((-x - 0.95) * 20);
+                        if (voiceHp)
+                        {
+                            double y = hpB0 * x + hpX1;
+                            hpX1 = hpB1 * x - hpA1 * y + hpX2;
+                            hpX2 = hpB2 * x - hpA2 * y;
+                            x = y;
+                        }
+                        if (antialias)
+                        {
+                            for (int k = 0; k < 3; k++)
+                            {
+                                double y = lb0[k] * x + fs1[k];
+                                fs1[k] = lb1[k] * x - la1[k] * y + fs2[k];
+                                fs2[k] = lb2[k] * x - la2[k] * y;
+                                x = y;
+                            }
+                        }
+                        pending.Add((float)x);
+                    }
+                    else if (downmix)
                     {
                         // 多声道先按权重混成一路：中置为主，左右次之，侧/后环绕也留能量，
                         // 低音声道不含人声直接 0。混完再走低通，只占一路滤波器状态
@@ -920,13 +1234,16 @@ class Loopback : IDisposable
                     int a = i0 * ch, nb = (i0 + 1) * ch;
                     if (emitN + ch > emit.Length)
                     {
+                        // 调试落盘 + 独立 VAD 都在重采样后的 16k 单声道上做，和送引擎的数据完全一致
+                        if (Tap != null && emitN > 0) Tap.Write(emit, emitN, ch);
+                        if (Vad != null && emitN > 0) Vad.Feed(emit, emitN, ch);
                         Queue.Add(emit, emitN);
                         EmittedSamples += emitN;
                         emitN = 0;
                     }
                     for (int c = 0; c < ch; c++)
                         emit[emitN + c] = pending[a + c] * (1f - frac) + pending[nb + c] * frac;
-                    if (recW != null && recSamples < recLimit)
+                    if (LegacyRec && recW != null && recSamples < recLimit)
                     {
                         recW.Write((short)(emit[emitN] * 32767f));
                         if (++recSamples >= recLimit) CloseRec();
@@ -939,6 +1256,12 @@ class Loopback : IDisposable
 
                 if (capture.GetNextPacketSize(out packet) != 0) break;
             }
+        }
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            Disconnected = true;
         }
     }
 
@@ -1005,8 +1328,9 @@ class Loopback : IDisposable
         // 只刷盘不关：录音流是 static 的，采集实例会被看门狗反复重建，
         // 这里一关就等于每隔几秒切一个新文件
         try { if (recW != null) recW.Flush(); } catch { }
-        try { if (thread != null) thread.Join(500); } catch { }
+        try { if (thread != null) thread.Join(800); } catch { }
         try { if (client != null) client.Stop(); } catch { }
+        try { if (Tap != null) { Tap.Dispose(); Tap = null; } } catch { }
         client = null;
         capture = null;
     }
@@ -1021,6 +1345,423 @@ class Loopback : IDisposable
         public ushort nBlockAlign;
         public ushort wBitsPerSample;
         public ushort cbSize;
+    }
+}
+
+// ---------------- DualSense / 调试辅助：WAV 落盘、独立 VAD、线程安全识别派发队列 ----------------
+
+class WavTap : IDisposable
+{
+    FileStream fs;
+    BinaryWriter bw;
+    readonly object gate = new object();
+    long dataBytes;
+    int flushTick;
+    bool closed;
+    public string FilePath = "";
+
+    public static WavTap Create(string name, out string path)
+    {
+        path = null;
+        try
+        {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "GtaSub-dualsense-debug");
+            Directory.CreateDirectory(dir);
+            string p = System.IO.Path.Combine(dir, name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".wav");
+            var t = new WavTap(p);
+            path = p;
+            return t;
+        }
+        catch { return null; }
+    }
+
+    WavTap(string p)
+    {
+        FilePath = p;
+        fs = new FileStream(p, FileMode.Create, FileAccess.ReadWrite, FileShare.Read);
+        bw = new BinaryWriter(fs);
+        WriteHeader(0);
+        fs.Flush();
+    }
+
+    void WriteHeader(long bytes)
+    {
+        var h = new byte[44];
+        Encoding.ASCII.GetBytes("RIFF").CopyTo(h, 0);
+        BitConverter.GetBytes((uint)(36 + bytes)).CopyTo(h, 4);
+        Encoding.ASCII.GetBytes("WAVEfmt ").CopyTo(h, 8);
+        BitConverter.GetBytes((uint)16).CopyTo(h, 16);
+        BitConverter.GetBytes((ushort)1).CopyTo(h, 20);
+        BitConverter.GetBytes((ushort)1).CopyTo(h, 22);
+        BitConverter.GetBytes((uint)16000).CopyTo(h, 24);
+        BitConverter.GetBytes((uint)32000).CopyTo(h, 28);
+        BitConverter.GetBytes((ushort)2).CopyTo(h, 32);
+        BitConverter.GetBytes((ushort)16).CopyTo(h, 34);
+        Encoding.ASCII.GetBytes("data").CopyTo(h, 36);
+        BitConverter.GetBytes((uint)bytes).CopyTo(h, 40);
+        fs.Seek(0, SeekOrigin.Begin);
+        fs.Write(h, 0, 44);
+        fs.Seek(0, SeekOrigin.End);
+    }
+
+    // 写处理后 16k mono（交错多声道时按帧取平均）；只在处理后的流水线上调用
+    public void Write(float[] buf, int n, int ch)
+    {
+        lock (gate)
+        {
+            if (closed || fs == null || n <= 0) return;
+            if (ch < 1) ch = 1;
+            int frames = n / ch;
+            if (frames <= 0) return;
+            var bytes = new byte[frames * 2];
+            for (int f = 0; f < frames; f++)
+            {
+                float v = buf[f * ch];
+                if (ch > 1)
+                {
+                    float s = 0f;
+                    for (int c = 0; c < ch; c++) s += buf[f * ch + c];
+                    v = s / ch;
+                }
+                if (v > 1f) v = 1f; else if (v < -1f) v = -1f;
+                short sv = (short)Math.Round(v * 32767f);
+                bytes[f * 2] = (byte)(sv & 0xFF);
+                bytes[f * 2 + 1] = (byte)((sv >> 8) & 0xFF);
+            }
+            try
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                dataBytes += bytes.Length;
+                if ((++flushTick % 32) == 0) fs.Flush();
+            }
+            catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (closed) return;
+            closed = true;
+            try
+            {
+                if (fs != null)
+                {
+                    fs.Flush();
+                    WriteHeader(dataBytes);
+                    fs.Flush();
+                    fs.Close();
+                }
+            }
+            catch { }
+            fs = null; bw = null;
+        }
+    }
+}
+
+// 独立能量 VAD：按 20ms 帧、带回差与拖尾，只输出语音片段时间范围（用于断句统计/诊断）
+class SpeechVad
+{
+    public const int Rate = 16000;
+    const int Frame = 320;          // 20ms
+    public string Origin = "";
+    public Action<string, long, long> OnSegment;
+    readonly float[] win = new float[Frame];
+    int fill, hang;
+    long total;
+    bool active;
+    long segStart;
+    double sumSq;
+
+    public SpeechVad(string origin) { Origin = origin; }
+
+    public void Feed(float[] buf, int n, int ch)
+    {
+        if (buf == null || n <= 0) return;
+        if (ch < 1) ch = 1;
+        int frames = n / ch;
+        for (int f = 0; f < frames; f++)
+        {
+            float v = buf[f * ch];
+            if (ch > 1)
+            {
+                float s = 0f;
+                for (int c = 0; c < ch; c++) s += buf[f * ch + c];
+                v = s / ch;
+            }
+            win[fill++] = v;
+            sumSq += (double)v * v;
+            total++;
+            if (fill < Frame) continue;
+            double rms = Math.Sqrt(sumSq / Frame);
+            double db = 20.0 * Math.Log10(rms + 1e-9);
+            fill = 0; sumSq = 0;
+            bool voice = db > (active ? -50.0 : -42.0);
+            if (voice)
+            {
+                if (!active) { active = true; segStart = total - Frame; }
+                hang = 10;   // 200ms 拖尾
+            }
+            else if (active)
+            {
+                hang--;
+                if (hang <= 0)
+                {
+                    long end = total;
+                    long len = end - segStart;
+                    if (len >= 1600 && OnSegment != null)
+                    {
+                        try { OnSegment(Origin, segStart, end); } catch { }
+                    }
+                    active = false;
+                }
+            }
+        }
+    }
+}
+
+// 单一消费线程的线程安全队列：两路识别结果/VAD 事件都从这里串行派发（按到达顺序）
+class RecognitionHub : IDisposable
+{
+    readonly Queue<Action> q = new Queue<Action>();
+    readonly Thread th;
+    volatile bool stop;
+
+    public RecognitionHub()
+    {
+        th = new Thread(Run) { IsBackground = true, Name = "recognition-hub" };
+        th.Start();
+    }
+
+    public void Post(Action a)
+    {
+        if (a == null || stop) return;
+        lock (q)
+        {
+            q.Enqueue(a);
+            Monitor.Pulse(q);
+        }
+    }
+
+    void Run()
+    {
+        while (true)
+        {
+            Action a = null;
+            lock (q)
+            {
+                while (!stop && q.Count == 0) Monitor.Wait(q);
+                if (stop && q.Count == 0) return;
+                if (q.Count > 0) a = q.Dequeue();
+            }
+            if (a != null)
+            {
+                try { a(); } catch { }
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        stop = true;
+        lock (q) { Monitor.PulseAll(q); }
+        try { th.Join(500); } catch { }
+    }
+}
+
+// DualSense 输出回环后台管理器：独立线程负责匹配端点、打开/关闭、热插拔每 4 秒重扫。
+// 任何失败都只影响这一路；系统默认输出的 Loopback/Worker 完全不受影响。
+class DualSenseManager : IDisposable
+{
+    readonly string python, app, db, cfg, captions, iniPath, resources;
+    readonly int offsetMs;
+    readonly Action<Worker> wire;
+    readonly Action<string> say;
+    readonly RecognitionHub hub;
+    Thread thread;
+    volatile bool stop;
+    Loopback lp;
+    Worker worker;
+    Thread pump;
+    string activeSig = "";
+    long nextScanTicks;
+    string lastNote = "";
+    string lastFail = "";
+
+    public DualSenseManager(string python, string app, string db, string cfg, string captions, int offsetMs,
+                            string iniPath, string resources, RecognitionHub hub, Action<Worker> wire, Action<string> say)
+    {
+        this.python = python; this.app = app; this.db = db; this.cfg = cfg; this.captions = captions;
+        this.offsetMs = offsetMs; this.iniPath = iniPath; this.resources = resources;
+        this.hub = hub; this.wire = wire; this.say = say;
+    }
+
+    public void Start()
+    {
+        thread = new Thread(Run) { IsBackground = true, Name = "dualsense-loopback" };
+        thread.Start();
+    }
+
+    void Say(string s) { try { if (say != null) say(s); } catch { } }
+
+    void Drop(string why)
+    {
+        bool had = lp != null || worker != null;
+        try { if (worker != null) worker.Stop(); } catch { }
+        try { if (lp != null) lp.Dispose(); } catch { }
+        worker = null; lp = null; pump = null; activeSig = "";
+        // 断开/失败后 4 秒再扫（在 3-5 秒要求内）
+        nextScanTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 4.0);
+        if (had && !stop) Say("[手柄] 采集已停止：" + why + (Style.DualSenseOn ? "；4 秒后自动重扫" : ""));
+    }
+
+    void Run()
+    {
+        try
+        {
+            while (!stop)
+            {
+                try
+                {
+                    if (!Style.DualSenseOn)
+                    {
+                        if (lp != null || worker != null) Drop("设置里已关闭");
+                        Thread.Sleep(400);
+                        continue;
+                    }
+                    string match = Style.DualSenseMatch ?? "";
+                    string chansCfg = Style.DualSenseChannels ?? "0,1";
+                    string sig = match + "|" + chansCfg + "|" + (Style.DualSenseDebug ? "1" : "0");
+                    if (lp != null && (sig != activeSig || lp.Disconnected || worker == null || worker.Exited))
+                    {
+                        string why = sig != activeSig ? "配置变更"
+                            : (lp.Disconnected ? ("端点失效 " + lp.LastError) : "识别进程退出");
+                        Drop(why);
+                        continue;
+                    }
+                    if (lp == null)
+                    {
+                        long now = Stopwatch.GetTimestamp();
+                        if (now >= nextScanTicks)
+                        {
+                            Loopback.RenderDevInfo ri;
+                            string note;
+                            if (!Loopback.FindRenderDevice(match, out ri, out note))
+                            {
+                                if (note != lastNote)
+                                {
+                                    Say("[手柄] 未找到 DualSense 输出回环：" + note + "；每 4 秒自动重扫");
+                                    lastNote = note;
+                                }
+                                nextScanTicks = now + (long)(Stopwatch.Frequency * 4.0);
+                            }
+                            else
+                            {
+                                lastNote = "";
+                                var cand = new Loopback();
+                                cand.Origin = "手柄";
+                                cand.LegacyRec = false;
+                                cand.PickChannels = Loopback.ParseChannelList(chansCfg);
+                                if (Style.DualSenseDebug)
+                                {
+                                    string wp;
+                                    cand.Tap = WavTap.Create("dualsense", out wp);
+                                    if (cand.Tap != null) Say("[调试] 手柄路处理后 WAV: " + wp);
+                                }
+                                var vad = new SpeechVad("手柄");
+                                vad.OnSegment = (origin, s0, s1) =>
+                                {
+                                    if (hub != null)
+                                    {
+                                        var o0 = origin; var a0 = s0; var b0 = s1;
+                                        hub.Post(() =>
+                                        {
+                                            if (Style.DualSenseDebug || Style.VerboseLog)
+                                                Say(string.Format(CultureInfo.InvariantCulture, "[VAD] [{0}] 语音片段 {1:F2}s ~ {2:F2}s ({3:F2}s)",
+                                                    o0, a0 / 16000.0, b0 / 16000.0, (b0 - a0) / 16000.0));
+                                        });
+                                    }
+                                };
+                                cand.Vad = vad;
+                                string info2;
+                                if (!cand.OpenById(ri.Id, out info2))
+                                {
+                                    string fkey = "open|" + ri.Name + "|" + info2;
+                                    if (fkey != lastFail)
+                                    {
+                                        Say("[手柄] 打开 DualSense 回环失败（" + ri.Name + "）：" + info2 + "；4 秒后重试");
+                                        lastFail = fkey;
+                                    }
+                                    try { cand.Dispose(); } catch { }
+                                    nextScanTicks = now + (long)(Stopwatch.Frequency * 4.0);
+                                }
+                                else
+                                {
+                                    lastFail = "";
+                                    bool okStart = false;
+                                    Worker w = null;
+                                    try
+                                    {
+                                        w = new Worker(python, app, db, cfg, captions, offsetMs, iniPath, resources);
+                                        w.AudioChannels = 1;
+                                        w.AudioMask = 4;
+                                        if (wire != null) wire(w);
+                                        okStart = w.Start();
+                                    }
+                                    catch (Exception exW)
+                                    {
+                                        Say("[手柄] 识别进程启动异常：" + exW.Message);
+                                        try { if (w != null) w.Stop(); } catch { }
+                                        okStart = false;
+                                    }
+                                    if (!okStart)
+                                    {
+                                        try { cand.Dispose(); } catch { }
+                                        nextScanTicks = now + (long)(Stopwatch.Frequency * 4.0);
+                                    }
+                                    else
+                                    {
+                                        lp = cand; worker = w; activeSig = sig;
+                                        Say("[手柄] 已连接 DualSense 输出回环：" + lp.DevName + "（" + lp.FmtDesc + "）"
+                                            + (lp.PickNote.Length > 0 ? "；" + lp.PickNote : ""));
+                                        var wRun = w; var qRun = cand.Queue;
+                                        pump = new Thread(() => { try { wRun.Pump(qRun); } catch { } })
+                                        { IsBackground = true, Name = "dualsense-pump" };
+                                        pump.Start();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    string ekey = "ex|" + ex.GetType().Name + "|" + ex.Message;
+                    if (ekey != lastFail)
+                    {
+                        Say("[手柄] 采集异常：" + ex.Message + "；已释放句柄，4 秒后重扫");
+                        lastFail = ekey;
+                    }
+                    try { Drop(ex.Message); } catch { }
+                }
+                Thread.Sleep(250);
+            }
+        }
+        finally
+        {
+            try { Drop("管理器退出"); } catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        stop = true;
+        try { if (thread != null) thread.Join(4000); } catch { }
+        if (thread == null || !thread.IsAlive)
+        {
+            try { Drop("释放"); } catch { }
+        }
     }
 }
 
@@ -1042,6 +1783,14 @@ class Worker
     public int AudioChannels = 1;      // 送给 worker 的交错声道数，1 = 旧的单声道模式
     public int AudioMask = 4;          // WAVE 声道掩码，必须是 Channels 个 bit
     public volatile bool Stopping;     // 主动停/重启中：管道断开是预期行为
+    public bool Exited
+    {
+        get
+        {
+            try { return proc == null || proc.HasExited; }
+            catch { return true; }
+        }
+    }
     Process proc;
     Stream stdin;
     StreamReader stdout;
@@ -1507,6 +2256,12 @@ static class Style
     public static int NpcTagStyle = 0;        // 0 = 字母（A/B/C）、1 = 数字（1/2/3）
     public static bool AutoScale = true;      // 按屏幕分辨率自动缩放（1920×1080 = 1.0）
     public static bool CheckLibs = true;      // 启动时检查字幕库完整性（「不再提醒」会关掉它）
+    // ---- DualSense 手柄扬声器独立回环（系统默认输出之外的第二路，不混音、独立断句/识别）----
+    public static bool DualSenseOn = true;                       // 是否启用 DualSense 扬声器 Loopback 监听
+    public static string DualSenseMatch = "DualSense,Wireless Controller"; // 端点名称匹配关键词（逗号/分号分隔，大小写不敏感）
+    public static string DualSenseChannels = "0,1";              // 扬声器声道索引（4 声道设备只取这两路，丢弃触觉声道）
+    public static bool SourceTag = true;                         // 字幕/日志显示 [系统] / [手柄] 来源前缀
+    public static bool DualSenseDebug = false;                   // 调试：列出全部回环设备 + 两路分别保存处理后 mono WAV
     // 多路同时显示：电台照旧走主字幕条，路人/电话另开一条车道贴在它上面，
     // 两路同时说话各有各的行，互不顶掉。关掉就是老行为（只显示一路）。
     public static bool MultiLane = true;
@@ -10884,7 +11639,10 @@ class SettingsForm : Form
     TrackBar npcAlphaBar2;                            // 路人车道的透明度（左右/上下改由布局模式拖）
     TrackBar subAlphaBar, polAlphaBar, musAlphaBar, musPrevAlphaBar, musTitleAlphaBar;
     Label subAlphaVal, npcAlphaVal2, polAlphaVal, musAlphaVal, musPrevAlphaVal, musTitleAlphaVal;
-    GroupBox gsBox, gmBox, gseBox, gpBox, gbBox, gdBox;
+    GroupBox gsBox, gmBox, gseBox, gpBox, gbBox, gdBox, gdDsBox;
+    // DualSense 扬声器独立回环设置页
+    CheckBox dsOn, dsSourceTag, dsDebug;
+    TextBox dsMatchBox, dsChannelsBox;
     List<CheckBox> dispBtns;          // 显示：跟随游戏 / 主屏 / 屏 1..N
     List<string> dispModes;
     Panel musPosPanel, enPanel;
@@ -11850,6 +12608,49 @@ class SettingsForm : Form
         tipBr.SetToolTip(stepR10, "每 2 秒算 2 次；电台也会一起变慢到 1.0 秒。\r\n实测占用并不比 0.5 秒档低多少，换来的是出字更慢，只在不想让引擎频繁算的时候用。");
         Controls.Add(gb);
 
+        // ---- 手柄（DualSense 扬声器独立回环）：设置页第 7 页 ----
+        var gdDs = new GroupBox { Text = "手柄（DualSense 扬声器回环）", Left = 14, Top = 848, Width = 572, Height = 200 };
+        gdDsBox = gdDs;
+        dsOn = new CheckBox { Text = "启用 DualSense 手柄扬声器监听（独立回环，不混音）", Left = 18, Top = 24, Width = 530, Height = 26, Checked = Style.DualSenseOn };
+        gdDs.Controls.Add(dsOn);
+        gdDs.Controls.Add(Lbl("匹配关键词", 18, 60, 90));
+        dsMatchBox = new TextBox { Left = 112, Top = 58, Width = 430, Height = 24, Text = Style.DualSenseMatch ?? "" };
+        gdDs.Controls.Add(dsMatchBox);
+        gdDs.Controls.Add(Lbl("声道索引", 18, 92, 90));
+        dsChannelsBox = new TextBox { Left = 112, Top = 90, Width = 90, Height = 24, Text = Style.DualSenseChannels ?? "0,1" };
+        gdDs.Controls.Add(dsChannelsBox);
+        dsSourceTag = new CheckBox { Text = "字幕/日志显示来源前缀 [系统] / [手柄]", Left = 226, Top = 90, Width = 328, Height = 26, Checked = Style.SourceTag };
+        gdDs.Controls.Add(dsSourceTag);
+        dsDebug = new CheckBox { Text = "调试模式：列出全部回环设备并分别保存两路 16k 单声道 WAV", Left = 18, Top = 124, Width = 530, Height = 26, Checked = Style.DualSenseDebug };
+        gdDs.Controls.Add(dsDebug);
+        var dsHint = new Label
+        {
+            Text = "4 声道 DualSense 只取 0,1 扬声器声道（2,3 触觉丢弃，可改索引）；设备断开后台每 4 秒自动重扫，不影响系统输出那一路。",
+            Left = 18, Top = 156, Width = 530, Height = 32, AutoSize = false,
+            Font = new Font("Microsoft YaHei UI", 8f), ForeColor = Color.Gray
+        };
+        gdDs.Controls.Add(dsHint);
+        dsOn.CheckedChanged += (s2, e) => { if (!loading) { Style.DualSenseOn = dsOn.Checked; Style.Raise(); } };
+        dsSourceTag.CheckedChanged += (s2, e) => { if (!loading) { Style.SourceTag = dsSourceTag.Checked; Style.Raise(); } };
+        dsDebug.CheckedChanged += (s2, e) => { if (!loading) { Style.DualSenseDebug = dsDebug.Checked; Style.Raise(); } };
+        dsMatchBox.Leave += (s2, e) =>
+        {
+            if (loading) return;
+            string v = (dsMatchBox.Text ?? "").Trim();
+            if (v.Length == 0) v = "DualSense,Wireless Controller";
+            if (v != dsMatchBox.Text) dsMatchBox.Text = v;
+            Style.DualSenseMatch = v; Style.Raise();
+        };
+        dsChannelsBox.Leave += (s2, e) =>
+        {
+            if (loading) return;
+            string v = (dsChannelsBox.Text ?? "").Trim();
+            if (v.Length == 0) v = "0,1";
+            if (v != dsChannelsBox.Text) dsChannelsBox.Text = v;
+            Style.DualSenseChannels = v; Style.Raise();
+        };
+        Controls.Add(gdDs);
+
         autoGame = new CheckBox { Text = "仅游戏内显示（检测到游戏才显示字幕，关掉则常驻）", Left = 18, Top = 652, Width = 560, Height = 26, Checked = Style.AutoGame };
         Controls.Add(autoGame);
         exitWithGame = new CheckBox { Text = "游戏退出后同时关闭 GtaSub", Left = 18, Top = 676, Width = 520, Height = 26, Checked = Style.ExitWithGame };
@@ -12727,6 +13528,7 @@ var okBtn = new Button { Text = "确定", Left = 386, Top = 258, Width = 116, He
         gbBox.Visible = false;
         gbBox.Height = 0;
         gdBox.Visible = false;   // 「显示」跟识别分支一起放进「设置…」弹窗
+        if (gdDsBox != null) gdDsBox.Visible = false;   // 手柄页的内容由 UiTabs 搬到「手柄」页签
         gbBox.Top = (int)((12 + gsH + 8 + gmH + 8 + gseH + 8 + gpH + 8) * k);
         int y = 12 + gsH + 8 + gmH + 8 + gseH + 8 + gpH + 8 + 10;
         moreBtn.Top = (int)(y * k);
@@ -13021,6 +13823,11 @@ var okBtn = new Button { Text = "确定", Left = 386, Top = 258, Width = 116, He
             exitWithGame.Checked = Style.ExitWithGame;
             checkLibs.Checked = Style.CheckLibs;
             if (verboseLog != null) verboseLog.Checked = Style.VerboseLog;
+            if (dsOn != null) dsOn.Checked = Style.DualSenseOn;
+            if (dsSourceTag != null) dsSourceTag.Checked = Style.SourceTag;
+            if (dsDebug != null) dsDebug.Checked = Style.DualSenseDebug;
+            if (dsMatchBox != null) dsMatchBox.Text = Style.DualSenseMatch ?? "";
+            if (dsChannelsBox != null) dsChannelsBox.Text = Style.DualSenseChannels ?? "0,1";
             runStartup.Checked = IsStartupEnabled();
             hookCmd.Checked = HasHook(Style.LauncherCmd);
             UpdateHookHint();
@@ -13351,6 +14158,19 @@ var okBtn = new Button { Text = "确定", Left = 386, Top = 258, Width = 116, He
             Style.AutoScale = true;
             Style.CheckLibs = checkLibs.Checked;
             if (verboseLog != null) Style.VerboseLog = verboseLog.Checked;
+            if (dsOn != null) Style.DualSenseOn = dsOn.Checked;
+            if (dsSourceTag != null) Style.SourceTag = dsSourceTag.Checked;
+            if (dsDebug != null) Style.DualSenseDebug = dsDebug.Checked;
+            if (dsMatchBox != null)
+            {
+                string dm = (dsMatchBox.Text ?? "").Trim();
+                if (dm.Length > 0) Style.DualSenseMatch = dm;
+            }
+            if (dsChannelsBox != null)
+            {
+                string dc = (dsChannelsBox.Text ?? "").Trim();
+                if (dc.Length > 0) Style.DualSenseChannels = dc;
+            }
             Style.PoliceSize = Math.Max(8, Math.Min(48, (int)Math.Round(16f * (int)policeSize.Value / 100f)));
             Style.PolicePos = polSideVal;
             Style.PoliceCardAlign = polCardAlignVal;
@@ -13961,6 +14781,11 @@ static class Program
         ini["exit_with_game"] = Style.ExitWithGame ? "on" : "off";
         ini["auto_scale"] = Style.AutoScale ? "on" : "off";
         ini["check_libs"] = Style.CheckLibs ? "on" : "off";
+        ini["dualsense"] = Style.DualSenseOn ? "on" : "off";
+        ini["dualsense_match"] = Style.DualSenseMatch ?? "DualSense,Wireless Controller";
+        ini["dualsense_channels"] = Style.DualSenseChannels ?? "0,1";
+        ini["source_tag"] = Style.SourceTag ? "on" : "off";
+        ini["dualsense_debug"] = Style.DualSenseDebug ? "on" : "off";
         ini["launcher_cmd"] = Style.LauncherCmd ?? "";
         ini["launcher_exe"] = Style.LauncherExe ?? "";
         ini["launcher_args"] = Style.LauncherArgs ?? "";
@@ -14201,6 +15026,8 @@ static class Program
         bool layoutTest = false;
         bool layCycle = false;
         bool devTest = false;     // 逐个端点探测采集格式（杜比适配自查）
+        bool listAudio = false;   // --list-audio：打印全部输出回环设备名称/声道数后退出
+        bool cliDsDebug = false;  // --dualsense-debug：强制开启 DualSense 调试（设备列表 + 两路 WAV）
         // 桌面快捷方式模式：GtaSub.exe --launch "C:\...\启动器.exe" [--launch-args "/x /y"]
         // 有的启动器（伏特加 vodka-launcher）是 GUI 拉游戏、不读外部脚本，钩子挂不上去。
         // 那就反过来：插件先起来，再把启动器拉起来。
@@ -14243,6 +15070,8 @@ static class Program
             else if (a == "--layouttest") { hud = true; laneTest = true; layoutTest = true; }
             else if (a == "--layonly") { hud = true; layoutTest = true; }   // 只进布局截图，不带 laneTest（laneTest 会强制打开警用额外条）
             else if (a == "--devtest") { hud = false; devTest = true; }
+            else if (a == "--list-audio") { hud = false; listAudio = true; }
+            else if (a == "--dualsense-debug") { cliDsDebug = true; }
             else if (a.StartsWith("--rec="))
             {
                 int rs;
@@ -14343,6 +15172,13 @@ static class Program
         int fontSize = int.Parse(Get(ini, "font_size", "27"), CultureInfo.InvariantCulture);
         string pos = Get(ini, "position", "bottom");
 
+        // --list-audio 不需要引擎/GameSub，直接列输出回环端点（仅 Render，不含麦克风输入）
+        if (listAudio)
+        {
+            Console.WriteLine("GtaSub " + Ver + " 输出回环端点（仅 Render，不含麦克风输入）：");
+            foreach (var dl in Loopback.DescribeRenderDevices()) Console.WriteLine("  " + dl);
+            return 0;
+        }
         // --devtest：逐个端点报一下回环格式，和真正会走的适配路径
         // （音响/耳机开杜比后，是 2 ch 折叠还是 8 ch 下混，一眼能看出来）
         if (devTest)
@@ -14583,6 +15419,19 @@ static class Program
         // 引擎按「分支开关」读我们自己生成的那份清单；官方 resources.json 一个字都不改
         string[] engineRes = new string[] { resources };
         Style.CheckLibs = Get(ini, "check_libs", "on") != "off";
+        // DualSense 独立回环配置
+        Style.DualSenseOn = Get(ini, "dualsense", "on") != "off";
+        Style.DualSenseMatch = Get(ini, "dualsense_match", "DualSense,Wireless Controller");
+        if (string.IsNullOrEmpty((Style.DualSenseMatch ?? "").Trim())) Style.DualSenseMatch = "DualSense,Wireless Controller";
+        Style.DualSenseChannels = Get(ini, "dualsense_channels", "0,1");
+        if (string.IsNullOrEmpty((Style.DualSenseChannels ?? "").Trim())) Style.DualSenseChannels = "0,1";
+        Style.SourceTag = Get(ini, "source_tag", "on") != "off";
+        Style.DualSenseDebug = Get(ini, "dualsense_debug", "off") == "on" || cliDsDebug;
+        if (Style.DualSenseDebug)
+        {
+            var devLines = Loopback.DescribeRenderDevices();
+            foreach (var dl in devLines) Say("[设备] " + dl);
+        }
         if (useRes)
         {
             string manPath, manErr;
@@ -14700,6 +15549,8 @@ static class Program
 
         Loopback loop = null;
         Worker worker = null;
+        DualSenseManager dsManager = null;
+        RecognitionHub hub = new RecognitionHub();
         Hud h = null;
         Hud ph = null;
             Hud xph = null;   // 警用普通字幕条（第三条，可选）
@@ -14710,10 +15561,30 @@ static class Program
         {
             if (worker != null) return;
             var lp = new Loopback();
+            lp.Origin = "系统";
+            if (Style.DualSenseDebug)
+            {
+                string tapPath;
+                lp.Tap = WavTap.Create("system", out tapPath);
+                if (lp.Tap != null) Say("[调试] 系统路处理后 WAV: " + tapPath);
+            }
+            var vadSys = new SpeechVad("系统");
+            vadSys.OnSegment = (origin, s0, s1) =>
+            {
+                var o0 = origin; var a0 = s0; var b0 = s1;
+                hub.Post(() =>
+                {
+                    if (Style.DualSenseDebug || Style.VerboseLog)
+                        Say(string.Format(CultureInfo.InvariantCulture, "[VAD] [{0}] 语音片段 {1:F2}s ~ {2:F2}s ({3:F2}s)",
+                            o0, a0 / 16000.0, b0 / 16000.0, (b0 - a0) / 16000.0));
+                });
+            };
+            lp.Vad = vadSys;
             string info;
             if (!lp.Start(out info))
             {
                 Say("回环采集启动失败: " + info);
+                try { if (lp.Tap != null) lp.Tap.Dispose(); } catch { }
                 return;
             }
             Say("  采集 : WASAPI 回环 " + info);
@@ -14732,15 +15603,17 @@ static class Program
             w.AudioChannels = lp.Channels;
             w.AudioMask = lp.ChannelMask;
             w.OnStatus += s => Say("[引擎] " + s);
-            w.OnCaption += (src, tr, until, spk, kind, chans, voice) =>
+            Action<string, string, string, long, string, string, List<Worker.ChanCap>, string> logCap =
+                (origin, src, tr, until, spk, kind, chans, voice) =>
             {
                 string zh = tr ?? "", en = src ?? "";
                 string show = captions == "zh" ? (zh.Length > 0 ? zh : en)
                             : captions == "source" ? en
                             : (zh.Length > 0 && en.Length > 0 ? zh + "\n          " + en : (zh.Length > 0 ? zh : en));
                 if (show.Trim().Length == 0) return;
-                Say(string.Format("[{0:HH:mm:ss.fff}]{1}{2} {3}",
-                    DateTime.Now,
+                string otag = Style.SourceTag && !string.IsNullOrEmpty(origin) ? "[" + origin + "] " : "";
+                Say(string.Format("[{0:HH:mm:ss.fff}] {1}{2}{3} {4}",
+                    DateTime.Now, otag,
                     spk.Length > 0 ? " <" + spk + ">" : "",
                     kind.Length > 0 ? " {" + kind + "}" : "",
                     show));
@@ -14749,10 +15622,12 @@ static class Program
             var hudRef = h;
             var polRef = ph;
             var xpolRef = xph;
+            Action<string, string, string, long, string, string, List<Worker.ChanCap>, string> uiCap = null;
             if (hudRef != null)
             {
-                w.OnCaption += (src, tr, until, spk, kind, chans, voice) =>
+                uiCap = (origin, src, tr, until, spk, kind, chans, voice) =>
                 {
+                    string otag = Style.SourceTag && !string.IsNullOrEmpty(origin) ? "[" + origin + "] " : "";
                     // 多路同时显示：引擎每一路都带着自己的 kind / 文本 / 到期时间，
                     // 这一支就按路分发——警用走牌匾，路人走独立车道，电台走主条，
                     // 歌词只走右侧面板。默认不开，开了才有第二第三条同时挂屏。
@@ -14772,6 +15647,7 @@ static class Program
                                 string pl = c.Speaker.Length > 0 ? c.Speaker : "警用电台";
                                 string pg = Hud.PoliceSpeaker(c.Source, c.Speaker, c.SpeakerRole);
                                 if (pg.Length > 0) pl = pg;
+                                if (otag.Length > 0) pl = otag + pl;
                                 string cs = c.Source, ct = c.Trans;
                                 try { polRef.BeginInvoke((Action)(() => polRef.ShowCaption(cs, ct, cu, pl))); } catch { }
                                 if (xpolRef != null && Style.PoliceExtra)
@@ -14780,6 +15656,7 @@ static class Program
                                 continue;
                             }
                             string cl = (c.Speaker ?? "").Length > 0 ? c.Speaker : KindLabel(k);
+                            if (otag.Length > 0) cl = otag + cl;
                             string s2 = c.Source, t2 = c.Trans;
                             if (k == "npc")
                             {
@@ -14820,6 +15697,7 @@ static class Program
                             string pl = pol.Speaker.Length > 0 ? pol.Speaker : "警用电台";
                             string pg = Hud.PoliceSpeaker(pol.Source, pol.Speaker, pol.SpeakerRole);
                             if (pg.Length > 0) pl = pg;
+                            if (otag.Length > 0) pl = otag + pl;
                             long pu = pol.Until > 0 ? pol.Until : Worker.NowUs() + 6000000;
                             if (polRef != null && Style.PoliceOn)
                             {
@@ -14841,6 +15719,7 @@ static class Program
                         if (polRef != null)
                         {
                             string pl2 = (spk ?? "").Length > 0 ? spk : "警用电台";
+                            if (otag.Length > 0) pl2 = otag + pl2;
                             try { polRef.BeginInvoke((Action)(() => polRef.ShowCaption(src, tr, until, pl2))); } catch { }
                             if (xpolRef != null && Style.PoliceExtra)
                                 try { xpolRef.BeginInvoke((Action)(() => Hud.ShowExtra(src, tr, until, pl2))); } catch { }
@@ -14859,10 +15738,38 @@ static class Program
                     // 大小写/标点/断句的差异都归一化后再比，兜住零散的歌词行
                     if (MusicHud.IsLyricText(tr) || MusicHud.IsLyricText(src)) return;
                     string label = (spk ?? "").Length > 0 ? spk : KindLabel(kind);
+                    if (otag.Length > 0) label = otag + label;
                     string vk = voice ?? "";
                     try { hudRef.BeginInvoke((Action)(() => hudRef.ShowCaption(src, tr, until, label, vk))); } catch { }
                 };
             }
+            // 两路识别结果都进同一个线程安全队列（RecognitionHub 单线程按到达顺序派发）：
+            // 跨来源短时间去重（系统与手柄同时听到同一句只保留先到的一条），再写日志/送 HUD。
+            var seenCap = new Dictionary<string, KeyValuePair<string, long>>();
+            Action<string, string, string, long, string, string, List<Worker.ChanCap>, string> enqueueCap =
+                (origin, src, tr, until, spk, kind, chans, voice) =>
+            {
+                if (hub == null) return;
+                hub.Post(() =>
+                {
+                    try
+                    {
+                        string key = (kind ?? "") + "|" + (src ?? "") + "|" + (tr ?? "");
+                        if (key.Trim('|').Length > 0)
+                        {
+                            long now = Worker.NowUs();
+                            KeyValuePair<string, long> prev;
+                            if (seenCap.TryGetValue(key, out prev) && prev.Key != origin && now - prev.Value < 4000000) return;
+                            if (seenCap.Count > 64) seenCap.Clear();
+                            seenCap[key] = new KeyValuePair<string, long>(origin, now);
+                        }
+                        if (logCap != null) logCap(origin, src, tr, until, spk, kind, chans, voice);
+                        if (uiCap != null) uiCap(origin, src, tr, until, spk, kind, chans, voice);
+                    }
+                    catch { }
+                });
+            };
+            w.OnCaption += (src, tr, until, spk, kind, chans, voice) => enqueueCap("系统", src, tr, until, spk, kind, chans, voice);
             // 歌词面板这时候还没建（在下面的 hud 初始化里），不能直接订阅；
             // 用一个短周期定时器等它建好再挂上，否则 music 事件永远没人接
             {
@@ -14932,6 +15839,21 @@ static class Program
             loop = lp; worker = w;
             var pump = new Thread(() => w.Pump(lp.Queue)) { IsBackground = true, Name = "pump" };
             pump.Start();
+
+            // 第二路：DualSense 扬声器独立回环（后台线程自己扫描/重连，失败不影响上面这一路）
+            try
+            {
+                Action<Worker> dsWire = wds =>
+                {
+                    wds.OnStatus += s => Say("[手柄引擎] " + s);
+                    wds.OnCaption += (src, tr, until, spk, kind, chans, voice) =>
+                        enqueueCap("手柄", src, tr, until, spk, kind, chans, voice);
+                };
+                dsManager = new DualSenseManager(python, app, db, cfg, captions, offsetMs, iniPath,
+                    useRes ? engineRes[0] : "", hub, dsWire, s => Say(s));
+                dsManager.Start();
+            }
+            catch (Exception ex) { Say("[手柄] 启动管理线程失败：" + ex.Message); }
 
             if (Worker.DebugRaw)
             {
@@ -15047,6 +15969,8 @@ static class Program
 
         Action stopEngine = () =>
         {
+            try { if (dsManager != null) dsManager.Dispose(); } catch { }
+            dsManager = null;
             try { if (worker != null) worker.Stop(); } catch { }
             try { if (loop != null) loop.Dispose(); } catch { }
             worker = null; loop = null;
@@ -16205,6 +17129,7 @@ static class Program
         }
 
         stopEngine();
+        try { if (hub != null) hub.Dispose(); } catch { }
         return 0;
     }
 

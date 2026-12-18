@@ -166,6 +166,15 @@ csc.exe /nologo /unsafe /target:exe /optimize+ /out:GtaSub.exe ^
 
 `python` / `app` / `resources` / `db` / `config` 留空表示自动用 exe 同级的 `GameSub\`，整个文件夹挪位置不用改配置。
 
+### DualSense 手柄扬声器（独立第二路，可选）
+
+除系统默认输出（WASAPI 回环）外，新增一路独立的 DualSense 输出回环：两路分别做声道处理、重采样到 16k 单声道、独立 VAD 断句与指纹识别，绝不相加混音；系统输出一路的原有逻辑不变。
+
+- ini / 设置「手柄」页：`dualsense=on|off`、`dualsense_match=DualSense,Wireless Controller`（大小写不敏感的端点名关键词，可改）、`dualsense_channels=0,1`（默认只取 0,1 扬声器声道，4 声道设备的 2,3 触觉声道直接丢弃；虚拟声卡映射不同可调整）、`source_tag=on|off`（字幕/日志显示 `[系统]` / `[手柄]` 前缀）、`dualsense_debug=on|off`。
+- 只匹配活动输出端点（Render），不会误匹配 DualSense 麦克风输入；未连接/中途断开/失效会释放句柄，后台每 4 秒自动重扫，不影响系统音频字幕。
+- 排查命令：`GtaSub.exe --list-audio` 打印所有输出回环端点的名称、声道数、采样率与默认输出标记；`GtaSub.exe --dualsense-debug` 或 ini `dualsense_debug=on` 会把两路处理后的 16k 单声道分别存到 `%TEMP%\GtaSub-dualsense-debug\system-*.wav` / `dualsense-*.wav`。
+- 构建：`tools\build.ps1`（或 README 的 csc 命令）。仍只依赖 .NET Framework 自带 WinForms / System.Web.Extensions，不引入第三方音频库或原生 DLL。
+
 ## 目录
 
 ```

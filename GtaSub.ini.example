@@ -35,4 +35,13 @@ police_shift_x=0
 police_shift_y=-30
 auto_scale=on
 check_libs=on
+# DualSense 手柄扬声器独立回环（第二路；系统默认输出照旧独立采集，不混音）
+# 4 声道设备默认只取 0,1 声道（内置扬声器），丢弃 2,3 触觉声道；可改成虚拟驱动对应索引
+dualsense=on
+dualsense_match=DualSense,Wireless Controller
+dualsense_channels=0,1
+# 字幕/日志前显示 [系统] / [手柄]（off 关闭）
+source_tag=on
+# 调试：打印全部输出回环设备，并把两路处理后的 16k 单声道存到 %TEMP%\GtaSub-dualsense-debug
+dualsense_debug=off
 version=1.4

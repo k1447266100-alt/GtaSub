@@ -56,9 +56,10 @@ static class UiTabs
         var gp = Group(f, "警情面板");
         var gd = Group(f, "显示");
         var gb = Group(f, "识别分支");
+        var gd2 = Group(f, "手柄");
         var en = enPanel(gse);
 
-        string[] names = { "字幕", "歌词", "英文", "警用", "识别", "系统" };
+        string[] names = { "字幕", "歌词", "英文", "警用", "识别", "系统", "手柄" };
         tabs = new CheckBox[names.Length];
         for (int i = 0; i < names.Length; i++)
         {
@@ -67,7 +68,7 @@ static class UiTabs
                 Text = names[i],
                 Appearance = Appearance.Button,
                 TextAlign = ContentAlignment.MiddleCenter,
-                Bounds = new Rectangle(S(12 + i * 82), cap + S(TabTop), S(80), S(30)),
+                Bounds = new Rectangle(S(10 + i * 71), cap + S(TabTop), S(68), S(30)),
                 Font = f.Font
             };
             cb.Click += OnTabClick;
@@ -96,9 +97,10 @@ static class UiTabs
         BuildPolice(gp, pages[3]);
         BuildBranches(gb, pages[4]);
         BuildSystem(f, gd, pages[5]);
+        BuildDualSense(gd2, pages[6]);
 
         // 原来的分组框已经搬空，藏起来（留着当控件仓库，控件对象不能删）
-        foreach (var c in new Control[] { gs, gm, gse, gp, gd, gb }) if (c != null) c.Visible = false;
+        foreach (var c in new Control[] { gs, gm, gse, gp, gd, gb, gd2 }) if (c != null) c.Visible = false;
 
         // 底部三键
         var reset = ByText(f, "恢复默认");
@@ -615,6 +617,47 @@ static class UiTabs
             p.Controls.Add(toneSw);
             toneSw.BringToFront();
         }
+    }
+
+    // ---------- 页 7：手柄（DualSense）----------
+    static void BuildDualSense(Control gd2, Panel p)
+    {
+        if (gd2 == null) return;
+        Control cOn = At(gd2, 18, 24);
+        Control cMatch = At(gd2, 112, 58);
+        Control cCh = At(gd2, 112, 90);
+        Control cTag = At(gd2, 226, 90);
+        Control cDbg = At(gd2, 18, 124);
+        Control cHint = At(gd2, 18, 156);
+        if (cOn != null) Put(cOn, p, 10, 12, 496, 28);
+        Lab(p, "匹配关键词", 10, 54, 86);
+        if (cMatch != null) Put(cMatch, p, 100, 51, 406, 26);
+        Lab(p, "声道索引", 10, 88, 86);
+        if (cCh != null) Put(cCh, p, 100, 85, 110, 26);
+        if (cTag != null) Put(cTag, p, 220, 85, 288, 28);
+        if (cDbg != null) Put(cDbg, p, 10, 124, 496, 28);
+        if (cHint != null)
+        {
+            Put(cHint, p, 10, 160, 490, 44);
+            var l = cHint as Label;
+            if (l != null)
+            {
+                l.Text = "4 声道 DualSense 默认只取声道 0,1（2,3 触觉丢弃），可按虚拟驱动映射调整索引；\r\n"
+                       + "设备未连接/中途断开会在后台每 4 秒自动重扫，不影响系统默认输出那一路上屏。\r\n"
+                       + "调试模式会列出全部输出回环端点，并把两路处理后的 16k 单声道分别存到 %TEMP%\\GtaSub-dualsense-debug。";
+                l.Font = host != null ? new Font("Microsoft YaHei UI", 8f) : l.Font;
+            }
+        }
+        HotBar(p);
+    }
+
+    // 按构造时的原始 Left/Top 找组内控件（这些控件还没被换父容器）
+    static Control At(Control parent, int left, int top)
+    {
+        foreach (Control c in parent.Controls)
+            if (c.Left == left && c.Top == top) return c;
+        Misses.Add((parent.Text ?? parent.GetType().Name) + "@" + left + "," + top);
+        return null;
     }
 
     // ---------- 工具 ----------
