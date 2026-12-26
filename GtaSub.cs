@@ -1756,7 +1756,7 @@ static class Style
     public static int PoliceShiftY = -30;     // 警情面板垂直微调
     // 警用电台字幕：额外一条「普通字幕条」，跟牌匾、状态卡同时显示，互不占用
     public static bool PoliceCapOn = true;    // 警用卡片下方那条字幕（警用电台文字）独立开关
-    public static bool PoliceExtra = true;    // 额外普通字幕条开关（多一条，不是替换）：打包默认开，屏幕中间那三条纯文字
+    public static bool PoliceExtra = false;   // 额外普通字幕条开关（多一条，不是替换）：默认关，需要时可在设置里手动打开
     public static bool VerboseLog = false;    // 诊断模式：详细日志 + 游戏退出后弹「导出诊断日志」
     public static bool PoliceExtraStack = true;  // 新句怎么上屏：true=另起一层叠在最下层（最多三条）；false=直接替换最老那句
     public static int PoliceExtraSize = 30;   // 这条字幕条的字号（逻辑 px）
@@ -5066,6 +5066,8 @@ class Hud : Form
         string zh = translation ?? "";
         string en = source ?? "";
         string old1 = line1, old2 = line2;
+        string prev1 = line1, prev2 = line2, prevSpk = speaker;
+        long prevUntil = untilUs, prevGrace = graceUntilUs;
         if (zh.Length == 0 && en.Length == 0) { line1 = line2 = ""; }
         else if (zh.Length > 0 && en.Length > 0) { line1 = zh; line2 = en; }
         else { line1 = zh.Length > 0 ? zh : en; line2 = ""; }
@@ -5117,14 +5119,28 @@ class Hud : Form
                 npcLockUs = Worker.NowUs();
             }
         }
-        untilUs = until;
+        // 警情条（卡片下方窄条）：记录最近几句，允许最多 3 条同时叠放
+        if (PoliceMode == 1 && zh.Length == 0 && en.Length == 0)
+        {
+            plateItems.Clear();
+            line1 = line2 = "";
+            untilUs = 0;
+            graceUntilUs = 0;
+            tickerOff = 0f;
+            SyncCapLane();
+            Render();
+            return;
+        }
+        // 识别窗口 / 预览防抖
+        long newUntil = until;
+        long nowUs = Worker.NowUs();
         // 识别常常在句子快说完时才确认，valid_until 只剩零点几秒，字幕一闪就没了；
         // 给每句一个最短显示时长，保证人眼读得完
-        long minUntil = Worker.NowUs() + 1200000;
+        long minUntil = nowUs + 1200000;
         if (PreviewForce)
         {
             // 样例/演示是故意长挂的，别被下面的兜底时长掐掉
-            untilUs = until;
+            newUntil = until;
         }
         else if (until <= 0)
         {
@@ -5134,27 +5150,80 @@ class Hud : Form
             long est = 1500000L + estLen * 90000L;
             if (est < 2000000L) est = 2000000L;
             if (est > 8000000L) est = 8000000L;
-            untilUs = Worker.NowUs() + est;
+            newUntil = nowUs + est;
         }
-        else if (until > Worker.NowUs() + 12000000L)
+        else if (until > nowUs + 12000000L)
         {
             // 反过来，valid_until 给了个离谱的远期值也一样会挂死，封顶 12 秒
-            untilUs = Worker.NowUs() + 12000000L;
+            newUntil = nowUs + 12000000L;
         }
         else if (until < minUntil)
         {
-            untilUs = minUntil;
+            newUntil = minUntil;
         }
-        graceUntilUs = 0;
+        // 卡片下方警情窄字幕：支持叠放多条后不需要单条挂太久，统一提前 2.0s 收起并封顶 4.0s（保底 1.5s）
+        if (PoliceMode == 1 && !PreviewForce && (line1.Length > 0 || line2.Length > 0))
+        {
+            newUntil -= 2000000L;
+            long polMin = nowUs + 1500000L;
+            long polMax = nowUs + 4000000L;
+            if (newUntil < polMin) newUntil = polMin;
+            if (newUntil > polMax) newUntil = polMax;
+        }
         // 刚收掉的同一句又被推回来（识别窗口重复覆盖）时不要再弹，避免闪一下
         // 预览不受这套防抖约束，否则关掉再开就再也看不见样例
-        if (!PreviewForce && (line1.Length > 0 || line2.Length > 0) && line1 == lastHiddenText && Worker.NowUs() - lastHiddenUs < 2000000) return;
+        if (!PreviewForce && (line1.Length > 0 || line2.Length > 0) && line1 == lastHiddenText && nowUs - lastHiddenUs < 2000000)
+        {
+            if (PoliceMode == 1) { line1 = prev1; line2 = prev2; speaker = prevSpk; untilUs = prevUntil; graceUntilUs = prevGrace; }
+            return;
+        }
         // 识别偶尔会把已经认全的整句缩水成片段，屏幕上就是"字变少了"；3 秒内不接受缩水版本
         if (!PreviewForce && old1.Length > 4 && line1.Length > 0 && line1.Length < old1.Length
-            && old1.IndexOf(line1, StringComparison.Ordinal) >= 0 && Worker.NowUs() - lastChangeUs < 3000000) return;
-        // 同一条字幕会被反复下发（每次识别窗口都要重发一遍）：只续期，不重绘、不重置滚动
-        bool same = old1 == line1 && old2 == line2 && (line1.Length > 0 || line2.Length > 0);
-        if (same) { SyncCapLane(); return; }   // 同句续期：卡片不重画，但独立那条的到期时间要跟着续
+            && old1.IndexOf(line1, StringComparison.Ordinal) >= 0 && nowUs - lastChangeUs < 3000000)
+        {
+            if (PoliceMode == 1) { line1 = prev1; line2 = prev2; speaker = prevSpk; untilUs = prevUntil; graceUntilUs = prevGrace; }
+            return;
+        }
+        untilUs = newUntil;
+        graceUntilUs = 0;
+        if (PoliceMode == 1)
+        {
+            // 在已有队列里找同一句：找到了就原地续期，不重绘、不重置滚动
+            PlateItem dup = null;
+            for (int i = 0; i < plateItems.Count; i++)
+            {
+                if (plateItems[i].Zh == line1 && plateItems[i].En == line2) { dup = plateItems[i]; break; }
+            }
+            if (dup != null)
+            {
+                dup.UntilUs = newUntil;
+                dup.GraceUntilUs = 0;
+                if (speaker.Length > 0) dup.Speaker = speaker;
+                // 如果续期的是最新那条，保持外层镜像字段一致；不是最新那条就还原外层镜像
+                var lastIt = plateItems[plateItems.Count - 1];
+                line1 = lastIt.Zh; line2 = lastIt.En; speaker = lastIt.Speaker; untilUs = lastIt.UntilUs; graceUntilUs = lastIt.GraceUntilUs;
+                lastPlateTalkUs = nowUs;
+                SyncCapLane();
+                return;
+            }
+            plateItems.Add(new PlateItem
+            {
+                Zh = line1,
+                En = line2,
+                Speaker = speaker,
+                UntilUs = newUntil,
+                GraceUntilUs = 0,
+                ShownUs = nowUs,
+                TickerStartUs = nowUs
+            });
+            while (plateItems.Count > MaxPlateItems) plateItems.RemoveAt(0);
+        }
+        else
+        {
+            // 同一条字幕会被反复下发（每次识别窗口都要重发一遍）：只续期，不重绘、不重置滚动
+            bool same = old1 == line1 && old2 == line2 && (line1.Length > 0 || line2.Length > 0);
+            if (same) { SyncCapLane(); return; }   // 同句续期：卡片不重画，但独立那条的到期时间要跟着续
+        }
         if (IsNpcSpeaker(speaker)) PickNpcTag(line1);
         if (speaker.Length > 0)
         {
@@ -5185,6 +5254,7 @@ class Hud : Form
     public void ClearNow()
     {
         if (PreviewForce) return;
+        if (PoliceMode == 1 || (PoliceMode == 3 && LaneKind == "cap")) plateItems.Clear();
         line1 = line2 = "";
         untilUs = 0;
         graceUntilUs = 0;
@@ -5260,15 +5330,69 @@ class Hud : Form
             if (cl == null) return;
             Log("[cardcap] 建出独立那条 lane_cap");
         }
-        bool want = Style.PoliceOn && Style.PoliceCapOn && (line1.Length > 0 || line2.Length > 0);
+        bool want = Style.PoliceOn && Style.PoliceCapOn && (plateItems.Count > 0 || line1.Length > 0 || line2.Length > 0);
         cl.PreviewForce = PreviewForce;
         if (want)
         {
             cl.SetVisible(true);
-            // ShowCaption 的参数顺序是（英文, 中文）：主条这边 line1 中文、line2 英文
-            cl.ShowCaption(line2, line1, untilUs, speaker);
+            cl.SetPlateItems(plateItems);
         }
-        else cl.ShowCaption("", "", 0);
+        else
+        {
+            cl.SetPlateItems(null);
+        }
+    }
+
+    // 分离模式下（lane_cap），同步警情卡片队列的快照（保留各自的滚动位置）
+    public void SetPlateItems(List<PlateItem> srcItems)
+    {
+        if (srcItems == null || srcItems.Count == 0)
+        {
+            if (plateItems.Count == 0 && line1.Length == 0 && line2.Length == 0) return;
+            plateItems.Clear();
+            line1 = line2 = "";
+            untilUs = 0;
+            graceUntilUs = 0;
+            Render();
+            return;
+        }
+        bool changed = plateItems.Count != srcItems.Count;
+        var next = new List<PlateItem>(srcItems.Count);
+        for (int i = 0; i < srcItems.Count; i++)
+        {
+            var s = srcItems[i];
+            PlateItem prev = null;
+            for (int j = 0; j < plateItems.Count; j++)
+                if (plateItems[j].Zh == s.Zh && plateItems[j].En == s.En) { prev = plateItems[j]; break; }
+            if (prev == null || i >= plateItems.Count || plateItems[i].Zh != s.Zh || plateItems[i].En != s.En || plateItems[i].Speaker != s.Speaker)
+                changed = true;
+            next.Add(new PlateItem
+            {
+                Zh = s.Zh,
+                En = s.En,
+                Speaker = s.Speaker,
+                UntilUs = s.UntilUs,
+                GraceUntilUs = s.GraceUntilUs,
+                ShownUs = s.ShownUs,
+                TickerOff = prev != null ? prev.TickerOff : s.TickerOff,
+                TickerOverflow = prev != null ? prev.TickerOverflow : s.TickerOverflow,
+                TickerOverflowSrc = prev != null ? prev.TickerOverflowSrc : s.TickerOverflowSrc,
+                TickerStartUs = prev != null ? prev.TickerStartUs : s.TickerStartUs
+            });
+        }
+        plateItems.Clear();
+        plateItems.AddRange(next);
+        var lastIt = plateItems[plateItems.Count - 1];
+        line1 = lastIt.Zh;
+        line2 = lastIt.En;
+        speaker = lastIt.Speaker;
+        untilUs = lastIt.UntilUs;
+        graceUntilUs = lastIt.GraceUntilUs;
+        if (changed)
+        {
+            RaiseTopMost();
+            Render();
+        }
     }
     // 探针：字幕已经过了 valid_until 却还挂在屏上时记一笔。
     // 分两种情形：一行都没有说明 Tick 没跑到；一直打说明有人不停续期（引擎重复下发）。
@@ -5307,6 +5431,7 @@ class Hud : Form
                 string was = x.line1.Length > 0 ? x.line1 : x.line2;
                 x.lastHiddenText = x.line1;
                 x.lastHiddenUs = now;
+                if (x.PoliceMode == 1 || (x.PoliceMode == 3 && x.LaneKind == "cap")) x.plateItems.Clear();
                 x.line1 = x.line2 = "";
                 x.graceUntilUs = 0;
                 x.tickerOff = 0f;
@@ -5544,6 +5669,23 @@ class Hud : Form
     // 参照原生 ui/PoliceChannelOverlay.qml 的 PoliceCaptionPlate：
     // 深灰半透明卡片(rgba 0.055,0.60, 圆角2) + 左侧 3px 频道色轨 + 说话人徽标 + 两行(中文 DemiBold 16 / 英文 14 #C4C4C4)，
     // 超宽不换行不省略，像原生 DispatchTicker 那样横向滚动；位置在字幕带上方(76% 高)、左边距对齐。
+    // 卡片下方字幕队列项：最多叠放 3 条（旧句在上、新句在下），各自独立倒计时和滚动
+    public class PlateItem
+    {
+        public string Zh = "";
+        public string En = "";
+        public string Speaker = "";
+        public long UntilUs;
+        public long GraceUntilUs;
+        public long ShownUs;
+        public float TickerOff;
+        public float TickerOverflow;
+        public float TickerOverflowSrc;
+        public long TickerStartUs;
+    }
+    const int MaxPlateItems = 3;
+    readonly List<PlateItem> plateItems = new List<PlateItem>();
+
     float tickerOff, tickerOverflow, tickerOverflowSrc;
     string inkCacheKey = "";    // 墨迹边界缓存：同一句 + 同宽 + 同对齐只扫一次位图
     int inkCacheShift, inkCacheShiftEn;
@@ -5598,35 +5740,27 @@ class Hud : Form
         }
     }
 
-    void RenderPlate()
+    // 绘制单条「卡片下方窄字幕条」（带频道色轨 + 调度徽标 + 中英两行 + 描边 + 横向滚动）
+    Bitmap RenderSinglePlate(Graphics gm, PlateItem item, float pu, out int outBandHi)
     {
-        // 分离模式下先把字同步给独立那条：卡片每次重画都顺手续一次，免得它的到期时间跟卡片对不上
-        if (Style.PoliceCapSplit) { try { SyncCapLane(); } catch { } }
-        var scr = Style.ScrBoundsFor(LaneKey);
-        float unit = Style.K(LaneKey);
-        // 卡片下方那条字幕自己的缩放：改卡片大小不再连带改变它
-        float pu = unit * (Math.Max(30, Math.Min(300, Style.PoliceCapScale)) / 100f);
-        string primary = (line1 ?? "").Trim();
-        string source = Style.HideEn ? "" : (line2 ?? "").Trim();
-        string label = TagName(speaker);
+        string primary = (item.Zh ?? "").Trim();
+        string source = Style.HideEn ? "" : (item.En ?? "").Trim();
+        string label = TagName(item.Speaker);
         if (label.Length == 0) label = "警用电台";
         Color ink = PoliceInk(label);
 
         int pxCap = Math.Max(10, (int)Math.Round(16 * pu));
         // 卡片下的英文跟主条/车道统一：0.68 中文号 + 拉丁字体，并按带宽压到一行放得下
-        // （卡片下面跑马灯最难看，宁可小一点也不要滚）
         // 自己定了字号就照它画：放不下交给下面那行跑马灯，不再把字压回「刚好放得下」
-        // （以前无论填多大都会被压成同一档，设置等于没用）
         float enWant = Style.EnPxFor(Style.EnPolicePlate, pxCap, 0.68f);
         int pxSrc = (Style.EnPolicePlate > 0 || Style.MusicEnScroll)
             ? Math.Max(9, (int)Math.Round(enWant))
             : Math.Max(9, (int)Math.Round(EnFitPx(source, enWant,
                 Math.Max(200f, (500 - 40 - 130) * pu), Math.Max(9f, pxCap * 0.44f))));
         int pxMeta = Math.Max(9, (int)Math.Round(11 * pu));
-        float pad = 12 * pu, padV = 8 * pu, gapLine = Math.Max(0f, 2 * pu + Style.SubEnGap * pu), radius = 2 * pu, badgeGap = 9 * pu;
+        float pad = 12 * pu, padV = 8 * pu, gapLine = 2 * pu, radius = 2 * pu, badgeGap = 9 * pu;
         float iconW = 12 * pu;
 
-        using (var gm = Graphics.FromHwnd(IntPtr.Zero))
         using (var fCap = new Font("Microsoft YaHei UI", pxCap, FontStyle.Bold, GraphicsUnit.Pixel))
         using (var fSrc = EnFace(pxSrc))
         using (var fMeta = new Font("Microsoft YaHei UI", pxMeta, FontStyle.Bold, GraphicsUnit.Pixel))
@@ -5643,132 +5777,170 @@ class Hud : Form
             float w = Math.Min(maxW, Math.Max(minW, pad * 2 + badgeW + badgeGap + bodyW));
             float h = Math.Max(32 * pu, padV * 2 + capH + (source.Length > 0 ? gapLine + srcH : 0f));
             int wi = (int)Math.Ceiling(w) + 1, hi = (int)Math.Ceiling(h) + 1;
-            // 占位用的固定板高：一律按"带英文那一行也在"的最高情况算。
-            // 只用 hi 的话，纯中文句和带英文句之间会差出一行的高度，
-            // 状态卡底边锚在 76% 屏高就会被顶上去又落下来（用户看到的上下小幅闪烁）
-            int bandHi = (int)Math.Ceiling(Math.Max(32 * pu, padV * 2 + capH + gapLine + srcH)) + 1;
+            outBandHi = (int)Math.Ceiling(Math.Max(32 * pu, padV * 2 + capH + gapLine + srcH)) + 1;
 
             float textX = pad + badgeW + badgeGap;
             float avail = Math.Max(20f, wi - 1 - pad - textX + 2);
-            tickerOverflow = Math.Max(0f, capW - avail);
-            tickerOverflowSrc = Math.Max(0f, srcW - avail);
+            item.TickerOverflow = Math.Max(0f, capW - avail);
+            item.TickerOverflowSrc = Math.Max(0f, srcW - avail);
 
-            // 位置在下面跟状态卡一起算
-
-            using (var bmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
+            var bmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(bmp))
             {
                 g.Clear(Color.Transparent);
-                bool hasText = primary.Length > 0 || source.Length > 0;
-                // 「卡片下方的字幕」这一整条（淡黑底 + 色轨 + 调度徽标 + 中英两行）就是一个开关，
-                // 关了整条都不画；上面那张状态卡归「警用卡片」开关管，两者互不影响。
-                bool showPlate = visibleOn && hasText && Style.PoliceCapOn;
-                if (showPlate)
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                using (var bg = new SolidBrush(Color.FromArgb(153, 14, 14, 14)))
+                using (var path = RoundRect(new RectangleF(0, 0, wi - 1, hi - 1), radius))
+                    g.FillPath(bg, path);
+                // 左侧频道色轨（原生 policeCaptionChannelRail）
+                using (var rail = new SolidBrush(Color.FromArgb(184, ink)))
+                    g.FillRectangle(rail, new RectangleF(0, radius, Math.Max(2f, 3 * pu), hi - 1 - radius * 2));
+                // 说话人徽标
+                var br = new RectangleF(pad, (hi - 1 - badgeH) / 2f, badgeW, badgeH);
+                using (var bb = new SolidBrush(Color.FromArgb(26, ink)))
+                using (var bp = new Pen(Color.FromArgb(90, ink), Math.Max(1f, pu)))
+                using (var badgePath = RoundRect(br, Math.Max(1f, 2 * pu)))
                 {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-                    using (var bg = new SolidBrush(Color.FromArgb(153, 14, 14, 14)))
-                    using (var path = RoundRect(new RectangleF(0, 0, wi - 1, hi - 1), radius))
-                        g.FillPath(bg, path);
-                    // 左侧频道色轨（原生 policeCaptionChannelRail）
-                    using (var rail = new SolidBrush(Color.FromArgb(184, ink)))
-                        g.FillRectangle(rail, new RectangleF(0, radius, Math.Max(2f, 3 * pu), hi - 1 - radius * 2));
-                    // 说话人徽标
-                    var br = new RectangleF(pad, (hi - 1 - badgeH) / 2f, badgeW, badgeH);
-                    using (var bb = new SolidBrush(Color.FromArgb(26, ink)))
-                    using (var bp = new Pen(Color.FromArgb(90, ink), Math.Max(1f, pu)))
-                    using (var badgePath = RoundRect(br, Math.Max(1f, 2 * pu)))
-                    {
-                        g.FillPath(bb, badgePath);
-                        g.DrawPath(bp, badgePath);
-                    }
-                    var sfC = (StringFormat)StringFormat.GenericTypographic.Clone();
-                    sfC.Alignment = StringAlignment.Center; sfC.LineAlignment = StringAlignment.Center; sfC.FormatFlags |= StringFormatFlags.NoWrap;
-                    using (var sb = new SolidBrush(ink))
-                        g.DrawString(label, fMeta, sb, new RectangleF(br.X + 14 * pu, br.Y, br.Width - 16 * pu, br.Height), sfC);
-                    // 耳麦小图标（原生 policeCaptionSpeakerIcon 的派发员字形）
-                    using (var ip = new Pen(Color.FromArgb(210, ink), Math.Max(1f, 1.3f * pu)))
-                    {
-                        float ix = br.X + 6 * pu, iy = br.Y + (badgeH - iconW) / 2f;
-                        float r = iconW * 0.40f;
-                        g.DrawArc(ip, ix, iy + r * 0.15f, r * 2f, r * 1.6f, 180, 180);
-                        g.DrawRectangle(ip, ix - r * 0.08f, iy + r * 0.95f, r * 0.42f, r * 0.95f);
-                        g.DrawRectangle(ip, ix + r * 1.66f, iy + r * 0.95f, r * 0.42f, r * 0.95f);
-                        g.DrawLine(ip, ix + r * 1.87f, iy + r * 1.9f, ix + r * 1.2f, iy + r * 2.25f);
-                    }
+                    g.FillPath(bb, badgePath);
+                    g.DrawPath(bp, badgePath);
+                }
+                var sfC = (StringFormat)StringFormat.GenericTypographic.Clone();
+                sfC.Alignment = StringAlignment.Center; sfC.LineAlignment = StringAlignment.Center; sfC.FormatFlags |= StringFormatFlags.NoWrap;
+                using (var sb = new SolidBrush(ink))
+                    g.DrawString(label, fMeta, sb, new RectangleF(br.X + 14 * pu, br.Y, br.Width - 16 * pu, br.Height), sfC);
+                // 耳麦小图标（原生 policeCaptionSpeakerIcon 的派发员字形）
+                using (var ip = new Pen(Color.FromArgb(210, ink), Math.Max(1f, 1.3f * pu)))
+                {
+                    float ix = br.X + 6 * pu, iy = br.Y + (badgeH - iconW) / 2f;
+                    float r = iconW * 0.40f;
+                    g.DrawArc(ip, ix, iy + r * 0.15f, r * 2f, r * 1.6f, 180, 180);
+                    g.DrawRectangle(ip, ix - r * 0.08f, iy + r * 0.95f, r * 0.42f, r * 0.95f);
+                    g.DrawRectangle(ip, ix + r * 1.66f, iy + r * 0.95f, r * 0.42f, r * 0.95f);
+                    g.DrawLine(ip, ix + r * 1.87f, iy + r * 1.9f, ix + r * 1.2f, iy + r * 2.25f);
+                }
 
-                    var sfL = (StringFormat)StringFormat.GenericTypographic.Clone();
-                    sfL.Alignment = StringAlignment.Near; sfL.LineAlignment = StringAlignment.Near; sfL.FormatFlags |= StringFormatFlags.NoWrap;
-                    float ty = padV;
-                    // 矩形高度必须大于字高，否则 GDI+ 会把整行裁掉（本项目踩过的坑）
-                    float boxCap = capH * 2.2f, boxSrc = srcH * 2.2f;
-                    if (showPlate)
+                var sfL = (StringFormat)StringFormat.GenericTypographic.Clone();
+                sfL.Alignment = StringAlignment.Near; sfL.LineAlignment = StringAlignment.Near; sfL.FormatFlags |= StringFormatFlags.NoWrap;
+                float ty = padV;
+                float boxCap = capH * 2.2f, boxSrc = srcH * 2.2f;
+                var capRect = new RectangleF(textX, ty, avail, boxCap);
+                float offC = Math.Min(item.TickerOff, item.TickerOverflow);
+                float enY = ty + capH + gapLine - srcH * 0.14f;
+                float offS = Math.Min(item.TickerOff, item.TickerOverflowSrc);
+                float pRing2 = Math.Max(0f, Style.OutPoliceCap);
+                float pRingEn = Math.Max(0f, Style.EnRing(Style.EnOutPlate, Style.OutPoliceCap));
+                if (pRing2 > 0f)
+                {
+                    int rn2 = pRing2 < 1.5f ? 8 : (pRing2 < 3f ? 12 : 20);
+                    using (var sh2 = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
                     {
-                        var capRect = new RectangleF(textX, ty, avail, boxCap);
-                        float offC = Math.Min(tickerOff, tickerOverflow);
-                        float enY = ty + capH + gapLine - srcH * 0.14f;
-                        float offS = Math.Min(tickerOff, tickerOverflowSrc);
-                        // 描边：跟副条/主条同一个「警用描边」值，按圆周取点，0 = 不描。
-                        // 以前这条窄字幕里的字根本没描边，设置里怎么调都看不出来
-                        // 描边：这条窄字幕有自己的描边值（OutPoliceCap），不再和额外条共用
-                        float pRing2 = Math.Max(0f, Style.OutPoliceCap);
-                        float pRingEn = Math.Max(0f, Style.EnRing(Style.EnOutPlate, Style.OutPoliceCap));
-                        if (pRing2 > 0f)
+                        var st0 = g.Save();
+                        g.SetClip(new RectangleF(capRect.X, 0, capRect.Width, hi));
+                        for (int ri = 0; ri < rn2; ri++)
                         {
-                            int rn2 = pRing2 < 1.5f ? 8 : (pRing2 < 3f ? 12 : 20);
-                            using (var sh2 = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
-                            {
-                                var st0 = g.Save();
-                                g.SetClip(new RectangleF(capRect.X, 0, capRect.Width, hi));
-                                for (int ri = 0; ri < rn2; ri++)
-                                {
-                                    double ra = Math.PI * 2 * ri / rn2;
-                                    float ox = (float)(Math.Cos(ra) * pRing2);
-                                    float oy = (float)(Math.Sin(ra) * pRing2);
-                                    g.DrawString(primary, fCap, sh2, new RectangleF(textX - offC + ox, ty + oy, Math.Max(avail, capW) + 6, boxCap), sfL);
-                                }
-                                g.Restore(st0);
-                            }
+                            double ra = Math.PI * 2 * ri / rn2;
+                            float ox = (float)(Math.Cos(ra) * pRing2);
+                            float oy = (float)(Math.Sin(ra) * pRing2);
+                            g.DrawString(primary, fCap, sh2, new RectangleF(textX - offC + ox, ty + oy, Math.Max(avail, capW) + 6, boxCap), sfL);
                         }
-                        // 英文行的描边按它自己的值再描一圈（填 -1 才跟中文一样粗）
-                        if (source.Length > 0 && pRingEn > 0f)
-                        {
-                            int rnS = pRingEn < 1.5f ? 8 : (pRingEn < 3f ? 12 : 20);
-                            using (var shS = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
-                            {
-                                var stS = g.Save();
-                                g.SetClip(new RectangleF(textX, 0, avail, hi));
-                                for (int ri = 0; ri < rnS; ri++)
-                                {
-                                    double ra = Math.PI * 2 * ri / rnS;
-                                    float ox = (float)(Math.Cos(ra) * pRingEn);
-                                    float oy = (float)(Math.Sin(ra) * pRingEn);
-                                    g.DrawString(source, fSrc, shS, new RectangleF(textX - offS + ox, enY + oy, Math.Max(avail, srcW) + 6, boxSrc), sfL);
-                                }
-                                g.Restore(stS);
-                            }
-                        }
-                        using (var tb = new SolidBrush(Color.FromArgb(255, 255, 255)))
-                        {
-                            var st = g.Save();
-                            g.SetClip(capRect);
-                            g.DrawString(primary, fCap, tb, new RectangleF(textX - offC, ty, Math.Max(avail, capW) + 6, boxCap), sfL);
-                            g.Restore(st);
-                        }
-                        if (source.Length > 0)
-                        {
-                            using (var sb2 = new SolidBrush(Color.FromArgb(255 * Style.EnA(Style.EnAlphaPlate) / 100,
-                                Style.EnCol(Style.EnColorPlate, Color.White))))
-                            {
-                                // 英文行的 y 只算一次，裁剪框跟着它走，别把字顶切掉
-                                var st2 = g.Save();
-                                g.SetClip(new RectangleF(textX, enY, avail, boxSrc));
-                                g.DrawString(source, fSrc, sb2, new RectangleF(textX - offS, enY, Math.Max(avail, srcW) + 6, boxSrc), sfL);
-                                g.Restore(st2);
-                            }
-                        }
+                        g.Restore(st0);
                     }
                 }
+                if (source.Length > 0 && pRingEn > 0f)
+                {
+                    int rnS = pRingEn < 1.5f ? 8 : (pRingEn < 3f ? 12 : 20);
+                    using (var shS = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
+                    {
+                        var stS = g.Save();
+                        g.SetClip(new RectangleF(textX, 0, avail, hi));
+                        for (int ri = 0; ri < rnS; ri++)
+                        {
+                            double ra = Math.PI * 2 * ri / rnS;
+                            float ox = (float)(Math.Cos(ra) * pRingEn);
+                            float oy = (float)(Math.Sin(ra) * pRingEn);
+                            g.DrawString(source, fSrc, shS, new RectangleF(textX - offS + ox, enY + oy, Math.Max(avail, srcW) + 6, boxSrc), sfL);
+                        }
+                        g.Restore(stS);
+                    }
+                }
+                using (var tb = new SolidBrush(Color.FromArgb(255, 255, 255)))
+                {
+                    var st = g.Save();
+                    g.SetClip(capRect);
+                    g.DrawString(primary, fCap, tb, new RectangleF(textX - offC, ty, Math.Max(avail, capW) + 6, boxCap), sfL);
+                    g.Restore(st);
+                }
+                if (source.Length > 0)
+                {
+                    using (var sb2 = new SolidBrush(Color.FromArgb(255 * Style.EnA(Style.EnAlphaPlate) / 100,
+                        Style.EnCol(Style.EnColorPlate, Color.White))))
+                    {
+                        var st2 = g.Save();
+                        g.SetClip(new RectangleF(textX, enY, avail, boxSrc));
+                        g.DrawString(source, fSrc, sb2, new RectangleF(textX - offS, enY, Math.Max(avail, srcW) + 6, boxSrc), sfL);
+                        g.Restore(st2);
+                    }
+                }
+            }
+            return bmp;
+        }
+    }
+
+    int MeasurePlateBandH(Graphics gm, float pu)
+    {
+        int pxCap = Math.Max(10, (int)Math.Round(16 * pu));
+        int pxSrc = Math.Max(9, (int)Math.Round(Style.EnPxFor(Style.EnPolicePlate, pxCap, 0.68f)));
+        float padV = 8 * pu, gapLine = 2 * pu;
+        using (var fCap = new Font("Microsoft YaHei UI", pxCap, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var fSrc = EnFace(pxSrc))
+        {
+            float capH = fCap.GetHeight(gm), srcH = fSrc.GetHeight(gm);
+            return (int)Math.Ceiling(Math.Max(32 * pu, padV * 2 + capH + gapLine + srcH)) + 1;
+        }
+    }
+
+    void RenderPlate()
+    {
+        // 分离模式下先把字同步给独立那条：卡片每次重画都顺手续一次，免得它的到期时间跟卡片对不上
+        if (Style.PoliceCapSplit) { try { SyncCapLane(); } catch { } }
+        var scr = Style.ScrBoundsFor(LaneKey);
+        float unit = Style.K(LaneKey);
+        // 卡片下方那条字幕自己的缩放：改卡片大小不再连带改变它
+        float pu = unit * (Math.Max(30, Math.Min(300, Style.PoliceCapScale)) / 100f);
+        string primary = (line1 ?? "").Trim();
+        string source = Style.HideEn ? "" : (line2 ?? "").Trim();
+        string label = TagName(speaker);
+        if (label.Length == 0) label = "警用电台";
+        int plateGap = Math.Max(4, (int)Math.Round(5 * pu));
+
+        using (var gm = Graphics.FromHwnd(IntPtr.Zero))
+        {
+            // 卡片下方窄条以 plateItems 队列为唯一数据源，避免被拦截的残留 line1/line2 画出僵尸字幕
+            bool hasText = plateItems.Count > 0;
+            // 「卡片下方的字幕」这一整条（淡黑底 + 色轨 + 调度徽标 + 中英两行）就是一个开关，
+            // 关了整条都不画；上面那张状态卡归「警用卡片」开关管，两者互不影响。
+            bool showPlate = visibleOn && hasText && Style.PoliceCapOn;
+            int bandHi = MeasurePlateBandH(gm, pu);
+            var plateBmps = new List<Bitmap>();
+            int platesW = 0, platesH = 0;
+            try
+            {
+                if (showPlate && !Style.PoliceCapSplit)
+                {
+                    for (int i = 0; i < plateItems.Count; i++)
+                    {
+                        int bh;
+                        var pb = RenderSinglePlate(gm, plateItems[i], pu, out bh);
+                        if (bh > bandHi) bandHi = bh;
+                        plateBmps.Add(pb);
+                        if (pb.Width > platesW) platesW = pb.Width;
+                        platesH += pb.Height + (i > 0 ? plateGap : 0);
+                    }
+                }
+                int minBandW = (int)Math.Ceiling(180 * pu) + 1;
+                if (platesW == 0) platesW = minBandW;
+
                 // 状态卡和重大事件条也挂在「这条该不该显示」上：总开关（警用电台这一路）
                 // 卡片手里有真实数据、设置也允许显示，却因为别处把这条留在了隐藏状态
                 // （预览收尾、跟随游戏来回切、演示关闭）——这时自己亮回来，
@@ -5783,16 +5955,17 @@ class Hud : Form
                 // 关掉时 visibleOn 已经是 false，不改这里的话卡片不跟着消失，只少了下面的字幕条。
                 var cardBmp = visibleOn ? BuildStatusCard(unit) : null;
                 var majBmp = visibleOn ? BuildMajorEvent(unit) : null;
-                bool hasCap = showPlate;
+                bool hasCap = plateBmps.Count > 0;
                 int cardH = cardBmp == null ? 0 : cardBmp.Height;
                 int majH = majBmp == null ? 0 : majBmp.Height;
                 int gapU = (int)Math.Round(8 * unit);
-                // 字幕板那一格永远占位：句子说完、板子变透明的那一下整体高度不变，
+                // 字幕板那一格至少占位 1 行：句子说完、板子变透明的那一下整体高度不变，
                 // 状态卡就不会被顶得上下跳（用户看到的"警情卡上下小幅闪烁"）
                 bool bandCap = !Style.PoliceCapSplit && (hasCap || (Style.PoliceCapOn && (cardBmp != null || majBmp != null)));
-                int fw = Math.Max(Math.Max(bandCap ? wi : 0, cardBmp == null ? 0 : cardBmp.Width), majBmp == null ? 0 : majBmp.Width);
-                // 竖排顺序：状态卡 → 重大事件条 → 字幕板
-                int fh = cardH + majH + (bandCap ? bandHi : 0)
+                int stackH = hasCap ? Math.Max(bandHi, platesH) : (bandCap ? bandHi : 0);
+                int fw = Math.Max(Math.Max(bandCap ? platesW : 0, cardBmp == null ? 0 : cardBmp.Width), majBmp == null ? 0 : majBmp.Width);
+                // 竖排顺序：状态卡 → 重大事件条 → 字幕板（最多 3 条，旧在上新在下）
+                int fh = cardH + majH + stackH
                        + (cardBmp != null && majBmp != null ? gapU : 0)
                        + ((cardBmp != null || majBmp != null) && bandCap ? gapU : 0);
                 if (fw < 1) fw = 1;
@@ -5859,11 +6032,13 @@ class Hud : Form
                 {
                     string sig = (hasText ? "1" : "0") + (showPlate ? "1" : "0") + (visibleOn ? "1" : "0")
                                  + (Style.PoliceCapOn ? "1" : "0") + (Style.PoliceStatusOn ? "1" : "0")
+                                 + " n=" + plateBmps.Count
                                  + " " + fw + "x" + fh + " @" + AppliedRect;
                     if (sig != plateSig)
                     {
                         plateSig = sig;
                         Log("[plate] 有字=" + (hasText ? 1 : 0) + " 字幕条=" + (showPlate ? 1 : 0)
+                            + " 叠=" + plateBmps.Count
                             + " 可见=" + (visibleOn ? 1 : 0) + " 字幕开关=" + (Style.PoliceCapOn ? 1 : 0)
                             + " 卡片开关=" + (Style.PoliceStatusOn ? 1 : 0)
                             + " 总开关=" + (Style.PoliceOn ? 1 : 0)
@@ -5884,8 +6059,6 @@ class Hud : Form
                                : (Style.PoliceCardAlign == "center" ? Math.Max(0, (contentW - cardBmp.Width) / 2) : 0));
                     int axMaj = majBmp == null ? 0 : (Style.PoliceCardAlign == "right" ? contentW - majBmp.Width
                                : (Style.PoliceCardAlign == "center" ? Math.Max(0, (contentW - majBmp.Width) / 2) : 0));
-                    int axCap = Style.PoliceCardAlign == "right" ? contentW - bmp.Width
-                               : (Style.PoliceCardAlign == "center" ? Math.Max(0, (contentW - bmp.Width) / 2) : 0);
                     int yy = padT;
                     if (cardBmp != null) { fg.DrawImage(cardBmp, padL + axCard, padT); yy = padT + cardH; }
                     if (majBmp != null)
@@ -5899,7 +6072,17 @@ class Hud : Form
                         if (cardBmp != null || majBmp != null) yy += gapU;
                         // 这条窄条可以单独挪位置、单独淡：偏移落在画布内，透明度只作用于它自己
                         float aCap = Math.Max(0, Math.Min(100, Style.PoliceCapAlpha)) / 100f;
-                        if (aCap >= 0.999f) fg.DrawImage(bmp, padL + axCap + capOx, yy + capOy);
+                        if (aCap >= 0.999f)
+                        {
+                            for (int i = 0; i < plateBmps.Count; i++)
+                            {
+                                var pb = plateBmps[i];
+                                int axCap = Style.PoliceCardAlign == "right" ? contentW - pb.Width
+                                          : (Style.PoliceCardAlign == "center" ? Math.Max(0, (contentW - pb.Width) / 2) : 0);
+                                fg.DrawImage(pb, padL + axCap + capOx, yy + capOy);
+                                yy += pb.Height + plateGap;
+                            }
+                        }
                         else
                         {
                             using (var ia = new ImageAttributes())
@@ -5907,8 +6090,15 @@ class Hud : Form
                                 var cm = new ColorMatrix();
                                 cm.Matrix33 = aCap;
                                 ia.SetColorMatrix(cm);
-                                var dst = new Rectangle(padL + axCap + capOx, yy + capOy, bmp.Width, bmp.Height);
-                                fg.DrawImage(bmp, dst, 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
+                                for (int i = 0; i < plateBmps.Count; i++)
+                                {
+                                    var pb = plateBmps[i];
+                                    int axCap = Style.PoliceCardAlign == "right" ? contentW - pb.Width
+                                              : (Style.PoliceCardAlign == "center" ? Math.Max(0, (contentW - pb.Width) / 2) : 0);
+                                    var dst = new Rectangle(padL + axCap + capOx, yy + capOy, pb.Width, pb.Height);
+                                    fg.DrawImage(pb, dst, 0, 0, pb.Width, pb.Height, GraphicsUnit.Pixel, ia);
+                                    yy += pb.Height + plateGap;
+                                }
                             }
                         }
                     }
@@ -5920,8 +6110,8 @@ class Hud : Form
                         {
                             finalBmp.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "police-dump.png"),
                                 System.Drawing.Imaging.ImageFormat.Png);
-                            Log(string.Format("dump(police) label='{0}' line1='{1}' line2='{2}' size={3}x{4} card={5}",
-                                label, primary, source, fw, fh, cardH));
+                            Log(string.Format("dump(police) label='{0}' line1='{1}' line2='{2}' n={3} size={4}x{5} card={6}",
+                                label, primary, source, plateBmps.Count, fw, fh, cardH));
                         }
                         catch (Exception ex) { Log("police dump failed " + ex.Message); }
                     }
@@ -5931,6 +6121,11 @@ class Hud : Form
                 }
                 if (cardBmp != null) cardBmp.Dispose();
                 if (majBmp != null) majBmp.Dispose();
+            }
+            finally
+            {
+                for (int i = 0; i < plateBmps.Count; i++)
+                    if (plateBmps[i] != null) plateBmps[i].Dispose();
             }
             // 牌匾位置一变（出了状态卡、卡片收起），额外那条跟着让位，不会被压住
             var exHud = PoliceExtraHud;
@@ -6209,7 +6404,7 @@ class Hud : Form
         float pu = unit * (Math.Max(30, Math.Min(300, Style.PoliceCapScale)) / 100f);
         string primary = (line1 ?? "").Trim();
         string source = Style.HideEn ? "" : (line2 ?? "").Trim();
-        bool hasText = primary.Length > 0 || source.Length > 0;
+        bool hasText = plateItems.Count > 0 || primary.Length > 0 || source.Length > 0;
         bool showPlate = visibleOn && hasText && Style.PoliceCapOn;
         if (!showPlate)
         {
@@ -6218,180 +6413,102 @@ class Hud : Form
             if (!surfaceBlank) { surfaceBlank = true; BlankSurface(); }
             return;
         }
-        string label = TagName(speaker);
-        if (label.Length == 0) label = "警用电台";
-        Color ink = PoliceInk(label);
-
-        int pxCap = Math.Max(10, (int)Math.Round(16 * pu));
-        float enWant = Style.EnPxFor(Style.EnPolicePlate, pxCap, 0.68f);
-        int pxSrc = (Style.EnPolicePlate > 0 || Style.MusicEnScroll)
-            ? Math.Max(9, (int)Math.Round(enWant))
-            : Math.Max(9, (int)Math.Round(EnFitPx(source, enWant,
-                Math.Max(200f, (500 - 40 - 130) * pu), Math.Max(9f, pxCap * 0.44f))));
-        int pxMeta = Math.Max(9, (int)Math.Round(11 * pu));
-        float pad = 12 * pu, padV = 8 * pu, gapLine = Math.Max(0f, 2 * pu + Style.SubEnGap * pu), radius = 2 * pu, badgeGap = 9 * pu;
-        float iconW = 12 * pu;
-
+        int plateGap = Math.Max(4, (int)Math.Round(5 * pu));
         using (var gm = Graphics.FromHwnd(IntPtr.Zero))
-        using (var fCap = new Font("Microsoft YaHei UI", pxCap, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var fSrc = EnFace(pxSrc))
-        using (var fMeta = new Font("Microsoft YaHei UI", pxMeta, FontStyle.Bold, GraphicsUnit.Pixel))
         {
-            var tgn = StringFormat.GenericTypographic;
-            float labelW = gm.MeasureString(label, fMeta, PointF.Empty, tgn).Width;
-            float badgeW = Math.Max(58 * pu * (pxCap / (16f * pu)), iconW + 6 * pu + labelW) + 8 * pu;
-            float badgeH = Math.Max(18 * pu, fMeta.GetHeight(gm) + 4 * pu);
-            float capW = primary.Length > 0 ? gm.MeasureString(primary, fCap, PointF.Empty, tgn).Width : 0f;
-            float srcW = source.Length > 0 ? gm.MeasureString(source, fSrc, PointF.Empty, tgn).Width : 0f;
-            float capH = fCap.GetHeight(gm), srcH = fSrc.GetHeight(gm);
-            float bodyW = Math.Max(capW, srcW);
-            float minW = 180 * pu, maxW = 500 * pu;
-            float w = Math.Min(maxW, Math.Max(minW, pad * 2 + badgeW + badgeGap + bodyW));
-            float h = Math.Max(32 * pu, padV * 2 + capH + (source.Length > 0 ? gapLine + srcH : 0f));
-            int wi = (int)Math.Ceiling(w) + 1, hi = (int)Math.Ceiling(h) + 1;
-            float textX = pad + badgeW + badgeGap;
-            float avail = Math.Max(20f, wi - 1 - pad - textX + 2);
-            tickerOverflow = Math.Max(0f, capW - avail);
-            tickerOverflowSrc = Math.Max(0f, srcW - avail);
-
-            using (var bmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
+            var plateBmps = new List<Bitmap>();
+            int wi = 0, hi = 0;
+            try
             {
-                using (var g = Graphics.FromImage(bmp))
+                if (plateItems.Count > 0)
                 {
-                    g.Clear(Color.Transparent);
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-                    using (var bg = new SolidBrush(Color.FromArgb(153, 14, 14, 14)))
-                    using (var path = RoundRect(new RectangleF(0, 0, wi - 1, hi - 1), radius))
-                        g.FillPath(bg, path);
-                    using (var rail = new SolidBrush(Color.FromArgb(184, ink)))
-                        g.FillRectangle(rail, new RectangleF(0, radius, Math.Max(2f, 3 * pu), hi - 1 - radius * 2));
-                    var br = new RectangleF(pad, (hi - 1 - badgeH) / 2f, badgeW, badgeH);
-                    using (var bb = new SolidBrush(Color.FromArgb(26, ink)))
-                    using (var bpen = new Pen(Color.FromArgb(90, ink), Math.Max(1f, pu)))
-                    using (var badgePath = RoundRect(br, Math.Max(1f, 2 * pu)))
+                    for (int i = 0; i < plateItems.Count; i++)
                     {
-                        g.FillPath(bb, badgePath);
-                        g.DrawPath(bpen, badgePath);
+                        int bh;
+                        var pb = RenderSinglePlate(gm, plateItems[i], pu, out bh);
+                        plateBmps.Add(pb);
+                        if (pb.Width > wi) wi = pb.Width;
+                        hi += pb.Height + (i > 0 ? plateGap : 0);
                     }
-                    var sfC = (StringFormat)StringFormat.GenericTypographic.Clone();
-                    sfC.Alignment = StringAlignment.Center; sfC.LineAlignment = StringAlignment.Center; sfC.FormatFlags |= StringFormatFlags.NoWrap;
-                    using (var sb = new SolidBrush(ink))
-                        g.DrawString(label, fMeta, sb, new RectangleF(br.X + 14 * pu, br.Y, br.Width - 16 * pu, br.Height), sfC);
-                    using (var ip = new Pen(Color.FromArgb(210, ink), Math.Max(1f, 1.3f * pu)))
-                    {
-                        float ix = br.X + 6 * pu, iy = br.Y + (badgeH - iconW) / 2f;
-                        float r = iconW * 0.40f;
-                        g.DrawArc(ip, ix, iy + r * 0.15f, r * 2f, r * 1.6f, 180, 180);
-                        g.DrawRectangle(ip, ix - r * 0.08f, iy + r * 0.95f, r * 0.42f, r * 0.95f);
-                        g.DrawRectangle(ip, ix + r * 1.66f, iy + r * 0.95f, r * 0.42f, r * 0.95f);
-                        g.DrawLine(ip, ix + r * 1.87f, iy + r * 1.9f, ix + r * 1.2f, iy + r * 2.25f);
-                    }
-
-                    var sfL = (StringFormat)StringFormat.GenericTypographic.Clone();
-                    sfL.Alignment = StringAlignment.Near; sfL.LineAlignment = StringAlignment.Near; sfL.FormatFlags |= StringFormatFlags.NoWrap;
-                    float ty = padV;
-                    float boxCap = capH * 2.2f, boxSrc = srcH * 2.2f;
-                    var capRect = new RectangleF(textX, ty, avail, boxCap);
-                    float offC = Math.Min(tickerOff, tickerOverflow);
-                    float enY = ty + capH + gapLine - srcH * 0.14f;
-                    float offS = Math.Min(tickerOff, tickerOverflowSrc);
-                    float pRing2 = Math.Max(0f, Style.OutPoliceCap);
-                    float pRingEn = Math.Max(0f, Style.EnRing(Style.EnOutPlate, Style.OutPoliceCap));
-                    if (pRing2 > 0f)
-                    {
-                        int rn2 = pRing2 < 1.5f ? 8 : (pRing2 < 3f ? 12 : 20);
-                        using (var sh2 = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
-                        {
-                            var st0 = g.Save();
-                            g.SetClip(new RectangleF(capRect.X, 0, capRect.Width, hi));
-                            for (int ri = 0; ri < rn2; ri++)
-                            {
-                                double ra = Math.PI * 2 * ri / rn2;
-                                float ox = (float)(Math.Cos(ra) * pRing2);
-                                float oy = (float)(Math.Sin(ra) * pRing2);
-                                g.DrawString(primary, fCap, sh2, new RectangleF(textX - offC + ox, ty + oy, Math.Max(avail, capW) + 6, boxCap), sfL);
-                            }
-                            g.Restore(st0);
-                        }
-                    }
-                    if (source.Length > 0 && pRingEn > 0f)
-                    {
-                        int rnS = pRingEn < 1.5f ? 8 : (pRingEn < 3f ? 12 : 20);
-                        using (var shS = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
-                        {
-                            var stS = g.Save();
-                            g.SetClip(new RectangleF(textX, 0, avail, hi));
-                            for (int ri = 0; ri < rnS; ri++)
-                            {
-                                double ra = Math.PI * 2 * ri / rnS;
-                                float ox = (float)(Math.Cos(ra) * pRingEn);
-                                float oy = (float)(Math.Sin(ra) * pRingEn);
-                                g.DrawString(source, fSrc, shS, new RectangleF(textX - offS + ox, enY + oy, Math.Max(avail, srcW) + 6, boxSrc), sfL);
-                            }
-                            g.Restore(stS);
-                        }
-                    }
-                    using (var tb = new SolidBrush(Color.FromArgb(255, 255, 255)))
-                    {
-                        var st = g.Save();
-                        g.SetClip(capRect);
-                        g.DrawString(primary, fCap, tb, new RectangleF(textX - offC, ty, Math.Max(avail, capW) + 6, boxCap), sfL);
-                        g.Restore(st);
-                    }
-                    if (source.Length > 0)
-                    {
-                        using (var sb2 = new SolidBrush(Color.FromArgb(255 * Style.EnA(Style.EnAlphaPlate) / 100,
-                            Style.EnCol(Style.EnColorPlate, Color.White))))
-                        {
-                            var st2 = g.Save();
-                            g.SetClip(new RectangleF(textX, enY, avail, boxSrc));
-                            g.DrawString(source, fSrc, sb2, new RectangleF(textX - offS, enY, Math.Max(avail, srcW) + 6, boxSrc), sfL);
-                            g.Restore(st2);
-                        }
-                    }
-                }
-                // 透明度只作用于这一条（预乘之前乘，否则边缘会发灰）
-                float aCap = Math.Max(0, Math.Min(100, Style.PoliceCapAlpha)) / 100f;
-                if (aCap < 0.999f)
-                {
-                    using (var ia = new ImageAttributes())
-                    using (var tmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
-                    {
-                        var cm = new ColorMatrix();
-                        cm.Matrix33 = aCap;
-                        ia.SetColorMatrix(cm);
-                        using (var g2 = Graphics.FromImage(tmp))
-                            g2.DrawImage(bmp, new Rectangle(0, 0, wi, hi), 0, 0, wi, hi, GraphicsUnit.Pixel, ia);
-                        using (var g3 = Graphics.FromImage(bmp))
-                        {
-                            g3.Clear(Color.Transparent);
-                            g3.DrawImageUnscaled(tmp, 0, 0);
-                        }
-                    }
-                }
-                Premultiply(bmp);
-                // 位置：拖过就以拖出来的锚点为中心；没拖过就落在卡片默认那一条带子下面
-                Point? anc = Style.FreeOf(LaneKey);
-                int wantL, wantT;
-                if (anc.HasValue)
-                {
-                    wantL = anc.Value.X - wi / 2;
-                    wantT = anc.Value.Y - hi / 2;
                 }
                 else
                 {
-                    int sideS = (int)Math.Round(32 * unit);
-                    wantL = Style.PolicePos == "right" ? scr.Width - wi - sideS
-                          : (Style.PolicePos == "center" ? (scr.Width - wi) / 2 : sideS);
-                    wantT = (int)Math.Round(scr.Height * 0.76f);
+                    var tmp = new PlateItem { Zh = line1, En = line2, Speaker = speaker, TickerOff = tickerOff, TickerStartUs = tickerStartUs };
+                    int bh;
+                    var pb = RenderSinglePlate(gm, tmp, pu, out bh);
+                    plateBmps.Add(pb);
+                    wi = pb.Width;
+                    hi = pb.Height;
+                    tickerOverflow = tmp.TickerOverflow;
+                    tickerOverflowSrc = tmp.TickerOverflowSrc;
                 }
-                if (wantL < 0) wantL = 0;
-                if (wantL > scr.Width - wi) wantL = Math.Max(0, scr.Width - wi);
-                if (wantT < 0) wantT = 0;
-                if (wantT > scr.Height - hi) wantT = Math.Max(0, scr.Height - hi);
-                SizeToApplied(wi, hi, wantL, wantT);
-                Apply(bmp);
+                if (wi < 1) wi = 1;
+                if (hi < 1) hi = 1;
+
+                using (var bmp = new Bitmap(wi, hi, PixelFormat.Format32bppArgb))
+                {
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.Clear(Color.Transparent);
+                        int yy = 0;
+                        float aCap = Math.Max(0, Math.Min(100, Style.PoliceCapAlpha)) / 100f;
+                        if (aCap >= 0.999f)
+                        {
+                            for (int i = 0; i < plateBmps.Count; i++)
+                            {
+                                var pb = plateBmps[i];
+                                int ax = Style.PoliceCardAlign == "right" ? wi - pb.Width
+                                       : (Style.PoliceCardAlign == "center" ? Math.Max(0, (wi - pb.Width) / 2) : 0);
+                                g.DrawImageUnscaled(pb, ax, yy);
+                                yy += pb.Height + plateGap;
+                            }
+                        }
+                        else
+                        {
+                            using (var ia = new ImageAttributes())
+                            {
+                                var cm = new ColorMatrix();
+                                cm.Matrix33 = aCap;
+                                ia.SetColorMatrix(cm);
+                                for (int i = 0; i < plateBmps.Count; i++)
+                                {
+                                    var pb = plateBmps[i];
+                                    int ax = Style.PoliceCardAlign == "right" ? wi - pb.Width
+                                           : (Style.PoliceCardAlign == "center" ? Math.Max(0, (wi - pb.Width) / 2) : 0);
+                                    g.DrawImage(pb, new Rectangle(ax, yy, pb.Width, pb.Height), 0, 0, pb.Width, pb.Height, GraphicsUnit.Pixel, ia);
+                                    yy += pb.Height + plateGap;
+                                }
+                            }
+                        }
+                    }
+                    Premultiply(bmp);
+                    // 位置：拖过就以拖出来的锚点为中心；没拖过就落在卡片默认那一条带子下面
+                    Point? anc = Style.FreeOf(LaneKey);
+                    int wantL, wantT;
+                    if (anc.HasValue)
+                    {
+                        wantL = anc.Value.X - wi / 2;
+                        wantT = anc.Value.Y - hi / 2;
+                    }
+                    else
+                    {
+                        int sideS = (int)Math.Round(32 * unit);
+                        wantL = Style.PolicePos == "right" ? scr.Width - wi - sideS
+                              : (Style.PolicePos == "center" ? (scr.Width - wi) / 2 : sideS);
+                        wantT = (int)Math.Round(scr.Height * 0.76f);
+                    }
+                    if (wantL < 0) wantL = 0;
+                    if (wantL > scr.Width - wi) wantL = Math.Max(0, scr.Width - wi);
+                    if (wantT < 0) wantT = 0;
+                    if (wantT > scr.Height - hi) wantT = Math.Max(0, scr.Height - hi);
+                    SizeToApplied(wi, hi, wantL, wantT);
+                    Apply(bmp);
+                }
+            }
+            finally
+            {
+                for (int i = 0; i < plateBmps.Count; i++)
+                    if (plateBmps[i] != null) plateBmps[i].Dispose();
             }
         }
     }
@@ -7854,6 +7971,70 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
     {
         if (IsPolice)
         {
+            if (PoliceMode == 1 || (PoliceMode == 3 && LaneKind == "cap"))
+            {
+                long now = Worker.NowUs();
+                bool needRender = false;
+                if (PoliceMode == 1)
+                {
+                    for (int i = plateItems.Count - 1; i >= 0; i--)
+                    {
+                        var it = plateItems[i];
+                        if (it.UntilUs > 0 && now > it.UntilUs && (it.Zh.Length > 0 || it.En.Length > 0))
+                        {
+                            if (it.GraceUntilUs == 0) it.GraceUntilUs = now + 200000;
+                            else if (now > it.GraceUntilUs)
+                            {
+                                lastHiddenText = it.Zh;
+                                lastHiddenUs = now;
+                                plateItems.RemoveAt(i);
+                                needRender = true;
+                            }
+                        }
+                    }
+                    if (needRender)
+                    {
+                        if (plateItems.Count > 0)
+                        {
+                            var lastIt = plateItems[plateItems.Count - 1];
+                            line1 = lastIt.Zh; line2 = lastIt.En; speaker = lastIt.Speaker; untilUs = lastIt.UntilUs; graceUntilUs = lastIt.GraceUntilUs;
+                        }
+                        else { line1 = line2 = ""; untilUs = 0; graceUntilUs = 0; tickerOff = 0f; }
+                        SyncCapLane();
+                    }
+                }
+                if (!needRender && policeStatus != null)
+                {
+                    // 状态卡的“N秒前”和重大事件条余量每秒刷新
+                    long slot = now / 1000000;
+                    if (slot != lastCardTick)
+                    {
+                        lastCardTick = slot;
+                        needRender = true;
+                    }
+                }
+                // 超宽时每条字幕独立横向滚动
+                float unit = Style.UnitFor(LaneKey);
+                float kickAll = 8f * unit;
+                for (int i = 0; i < plateItems.Count; i++)
+                {
+                    var it = plateItems[i];
+                    float overAll = Math.Max(it.TickerOverflow, it.TickerOverflowSrc);
+                    if (overAll > kickAll && (it.Zh.Length > 0 || it.En.Length > 0) && it.UntilUs > now)
+                    {
+                        float padAll = Math.Min(24f * unit, Math.Max(6f * unit, overAll * 0.5f));
+                        long el = (now - it.TickerStartUs) / 1000;   // ms
+                        float v = el > 1200 ? (el - 1200) * 42f * unit / 1000f : 0f;
+                        if (v <= overAll + padAll)
+                        {
+                            if (Math.Abs(v - it.TickerOff) > 0.5f) { it.TickerOff = v; needRender = true; }
+                        }
+                        else { it.TickerStartUs = now; it.TickerOff = 0f; needRender = true; }
+                    }
+                }
+                if (needRender) Render();
+                return;
+            }
             // 字幕到期只是"不再刷新"，还要看会不会被同一句续期；宽限期内保持不动
             if (untilUs > 0 && Worker.NowUs() > untilUs && (line1.Length > 0 || line2.Length > 0))
             {
@@ -7881,17 +8062,17 @@ public bool HasRealStatus { get { return policeStatus != null && !DemoStatusOn; 
             // 超宽时像原生 DispatchTicker 那样横向滚一遍
             // 溢出不到 8 逻辑 px（约三分之一字宽）就别滚：那种量级滚起来是「每两秒抖一下」，
             // 比直接贴边难看多了。滚动留的白也比固定 24px 收敛，免得短溢出被推走一大截。
-            float overAll = Math.Max(tickerOverflow, tickerOverflowSrc);
-            float kickAll = 8f * Style.UnitFor(LaneKey);
-            if (overAll > kickAll && line1.Length > 0 && untilUs > Worker.NowUs())
+            float overAll2 = Math.Max(tickerOverflow, tickerOverflowSrc);
+            float kickAll2 = 8f * Style.UnitFor(LaneKey);
+            if (overAll2 > kickAll2 && line1.Length > 0 && untilUs > Worker.NowUs())
             {
-                float unit = Style.UnitFor(LaneKey);
-                float padAll = Math.Min(24f * unit, Math.Max(6f * unit, overAll * 0.5f));
-                long el = (Worker.NowUs() - tickerStartUs) / 1000;   // ms
-                float v = el > 1200 ? (el - 1200) * 42f * unit / 1000f : 0f;
-                if (v <= overAll + padAll)
+                float unit2 = Style.UnitFor(LaneKey);
+                float padAll2 = Math.Min(24f * unit2, Math.Max(6f * unit2, overAll2 * 0.5f));
+                long el2 = (Worker.NowUs() - tickerStartUs) / 1000;   // ms
+                float v2 = el2 > 1200 ? (el2 - 1200) * 42f * unit2 / 1000f : 0f;
+                if (v2 <= overAll2 + padAll2)
                 {
-                    if (Math.Abs(v - tickerOff) > 0.5f) { tickerOff = v; Render(); }
+                    if (Math.Abs(v2 - tickerOff) > 0.5f) { tickerOff = v2; Render(); }
                 }
                 else { tickerStartUs = Worker.NowUs(); tickerOff = 0f; Render(); }
             }
@@ -13826,7 +14007,7 @@ var okBtn = new Button { Text = "确定", Left = 386, Top = 258, Width = 116, He
         policeOn.Checked = true; policeSize.Value = 100; polSideVal = "left"; polSideL.Checked = true; polSideC.Checked = false; polSideR.Checked = false;
         polCardAlignVal = "left"; if (polCardAlignL != null) { polCardAlignL.Checked = true; polCardAlignC.Checked = false; polCardAlignR.Checked = false; }
         if (polCardW != null) polCardW.Value = 0;
-        Style.PoliceExtra = true; Style.PoliceCapOn = true;
+        Style.PoliceExtra = false; Style.PoliceCapOn = true;
         Style.PoliceCapSplit = false;
         Style.MultiLane = true;
         Style.EngineStep = 0.25; if (stepR025 != null) stepR025.Checked = true;
@@ -15149,11 +15330,7 @@ static class Program
         Style.PoliceStatusOn = Get(ini, "police_status", "on") == "on";
         Style.PoliceCapOn = Get(ini, "police_cap", "on") == "on";
         Style.PoliceCapSplit = Get(ini, "cap_split", "off") == "on";
-        Style.PoliceExtra = Get(ini, "police_extra", "on") == "on";
-        // 中间那条纯文字改成默认开：老 ini 里存的 off 是上一版的默认值带出来的，
-        // 不是用户的选择。迁移一次强制打开，写进 police_extra_default=on 之后
-        // 再关掉就按用户自己的来。
-        if (Get(ini, "police_extra_default", "") != "on") Style.PoliceExtra = true;
+        Style.PoliceExtra = Get(ini, "police_extra", "off") == "on";
         Style.PoliceExtraStack = Get(ini, "police_extra_stack", "on") == "on";
         Style.VerboseLog = Get(ini, "verbose_log", "off") == "on";
         Style.MultiLane = true;   // 不再给开关，固定多路
