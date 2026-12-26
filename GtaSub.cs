@@ -5130,7 +5130,10 @@ class Hud : Form
             }
         }
         // 警情条（卡片下方窄条）：记录最近几句，允许最多 3 条同时叠放
-        if (PoliceMode == 1 && zh.Length == 0 && en.Length == 0)
+        // 分离出来的 lane_cap 也吃 plateItems；空句/布局预览不先清队列，旧字会残留
+        // 或把布局样例顶掉（RenderCapLane 以 plateItems 为唯一数据源）。
+        if (PoliceMode == 3 && LaneKind == "cap" && PreviewForce) plateItems.Clear();
+        if ((PoliceMode == 1 || (PoliceMode == 3 && LaneKind == "cap")) && zh.Length == 0 && en.Length == 0)
         {
             plateItems.Clear();
             line1 = line2 = "";
