@@ -598,8 +598,18 @@ class Loopback : IDisposable
                        @"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\" + g + @"\Properties"))
             {
                 if (k == null) return g;
-                object v = k.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},6");
-                return (v as string) ?? g;
+                // Intel SST 接管 USB-C/雷电口音频时，{b3f8...,6} 会变成「适用于 USB 音频的英特尔® 智音技术」，
+                // 真正的设备名在 {b3f8...,26}（或部分驱动写在 {a45c...,14}）
+                object v26 = k.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},26");
+                string s26 = v26 as string;
+                if (!string.IsNullOrWhiteSpace(s26)) return s26;
+                object v6 = k.GetValue("{b3f8fa53-0004-438e-9003-51a46e139bfc},6");
+                string s6 = v6 as string;
+                if (!string.IsNullOrWhiteSpace(s6)) return s6;
+                object v14 = k.GetValue("{a45c254e-df1c-4efd-8020-67d146a850e0},14");
+                string s14 = v14 as string;
+                if (!string.IsNullOrWhiteSpace(s14)) return s14;
+                return g;
             }
         }
         catch { return ""; }
